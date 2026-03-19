@@ -4,6 +4,12 @@
 import { describe, it, expect } from "vitest";
 import nim from "../bin/lib/nim";
 
+// Detect GPU once for conditional test gating.
+const detectedGpu = nim.detectGpu();
+const isDiscreteNvidia = detectedGpu && detectedGpu.type === "nvidia" && !detectedGpu.jetson;
+const isJetson = detectedGpu && detectedGpu.type === "nvidia" && detectedGpu.jetson;
+const isApple = detectedGpu && detectedGpu.type === "apple";
+
 describe("nim", () => {
   describe("listModels", () => {
     it("returns 5 models", () => {
@@ -47,19 +53,20 @@ describe("nim", () => {
       }
     });
 
-    it("nvidia type is nimCapable", () => {
-      const gpu = nim.detectGpu();
-      if (gpu && gpu.type === "nvidia") {
-        expect(gpu.nimCapable).toBe(true);
-      }
+    it("nvidia (discrete) type is nimCapable", { skip: !isDiscreteNvidia }, () => {
+      expect(detectedGpu.nimCapable).toBe(true);
     });
 
-    it("apple type is not nimCapable", () => {
-      const gpu = nim.detectGpu();
-      if (gpu && gpu.type === "apple") {
-        expect(gpu.nimCapable).toBe(false);
-        expect(gpu.name).toBeTruthy();
-      }
+    it("nvidia (jetson) type is not nimCapable", { skip: !isJetson }, () => {
+      expect(detectedGpu.nimCapable).toBe(false);
+      expect(detectedGpu.name).toBeTruthy();
+      expect(detectedGpu.jetson).toBe(true);
+      expect(detectedGpu.totalMemoryMB).toBeGreaterThan(0);
+    });
+
+    it("apple type is not nimCapable", { skip: !isApple }, () => {
+      expect(detectedGpu.nimCapable).toBe(false);
+      expect(detectedGpu.name).toBeTruthy();
     });
   });
 
