@@ -23,6 +23,38 @@ function listModels() {
   }));
 }
 
+function getUnifiedMemoryMB() {
+  try {
+    const memLine = runCapture("free -m | awk '/Mem:/ {print $2}'", { ignoreError: true });
+    if (memLine) return parseInt(memLine.trim(), 10) || 0;
+  } catch { /* ignored */ }
+  return 0;
+}
+
+function detectJetson(nameOutput) {
+  const isJetsonGpu = nameOutput &&
+    /orin|thor/i.test(nameOutput) &&
+    !/geforce|rtx|quadro/i.test(nameOutput);
+  const dtModel = runCapture(
+    "cat /proc/device-tree/model 2>/dev/null | tr -d '\\0'",
+    { ignoreError: true }
+  );
+  const isJetsonDt = dtModel && /jetson/i.test(dtModel);
+
+  if (!isJetsonGpu && !isJetsonDt) return null;
+
+  const totalMemoryMB = getUnifiedMemoryMB();
+  return {
+    type: "nvidia",
+    name: dtModel || nameOutput || "Jetson",
+    count: 1,
+    totalMemoryMB,
+    perGpuMB: totalMemoryMB,
+    nimCapable: false,
+    jetson: true,
+  };
+}
+
 /**
  * Detects the GPU on the current system. Returns an object describing the GPU
  * type, memory, and capabilities, or null if no GPU is found. Supports
@@ -61,11 +93,7 @@ function detectGpu() {
 
     // DGX Spark (GB10) — 128GB unified memory shared with Grace CPU
     if (nameOutput && nameOutput.includes("GB10")) {
-      let totalMemoryMB = 0;
-      try {
-        const memLine = runCapture("free -m | awk '/Mem:/ {print $2}'", { ignoreError: true });
-        if (memLine) totalMemoryMB = parseInt(memLine.trim(), 10) || 0;
-      } catch { /* ignored */ }
+      const totalMemoryMB = getUnifiedMemoryMB();
       return {
         type: "nvidia",
         count: 1,
@@ -79,32 +107,8 @@ function detectGpu() {
     // NVIDIA Jetson — unified memory, nvidia-smi reports GPU name containing
     // "Orin" or "Thor" but without discrete GPU identifiers like
     // GeForce/RTX/Quadro. Tested on Jetson Orin Nano Super (JetPack 6.x).
-    // Other Jetson variants may also work via /proc/device-tree/model fallback.
-    const isJetsonGpu = nameOutput &&
-      /orin|thor/i.test(nameOutput) &&
-      !/geforce|rtx|quadro/i.test(nameOutput);
-    const dtModel = runCapture(
-      "cat /proc/device-tree/model 2>/dev/null | tr -d '\\0'",
-      { ignoreError: true }
-    );
-    const isJetsonDt = dtModel && /jetson/i.test(dtModel);
-
-    if (isJetsonGpu || isJetsonDt) {
-      let totalMemoryMB = 0;
-      try {
-        const memLine = runCapture("free -m | awk '/Mem:/ {print $2}'", { ignoreError: true });
-        if (memLine) totalMemoryMB = parseInt(memLine.trim(), 10) || 0;
-      } catch { /* ignored */ }
-      return {
-        type: "nvidia",
-        name: dtModel || nameOutput || "Jetson",
-        count: 1,
-        totalMemoryMB,
-        perGpuMB: totalMemoryMB,
-        nimCapable: false,
-        jetson: true,
-      };
-    }
+    const jetson = detectJetson(nameOutput);
+    if (jetson) return jetson;
   } catch { /* ignored */ }
 
   // macOS: detect Apple Silicon or discrete GPU
