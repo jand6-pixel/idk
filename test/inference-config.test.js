@@ -15,7 +15,6 @@ import {
   getProviderSelectionConfig,
   parseGatewayInference,
 } from "../bin/lib/inference-config";
-import { getLocalProviderBaseUrl } from "../bin/lib/local-inference";
 
 describe("inference selection config", () => {
   it("exposes the curated cloud model picker options", () => {
@@ -29,10 +28,10 @@ describe("inference selection config", () => {
     ]);
   });
 
-  it("maps ollama-local to host-gateway URL (bypasses inference.local DNS)", () => {
+  it("maps ollama-local to the sandbox inference route and default model", () => {
     expect(getProviderSelectionConfig("ollama-local")).toEqual({
       endpointType: "custom",
-      endpointUrl: getLocalProviderBaseUrl("ollama-local"),
+      endpointUrl: INFERENCE_ROUTE_URL,
       ncpPartner: null,
       model: DEFAULT_OLLAMA_MODEL,
       profile: DEFAULT_ROUTE_PROFILE,

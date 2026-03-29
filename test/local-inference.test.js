@@ -140,7 +140,8 @@ describe("local inference helpers", () => {
   });
 
   it("falls back to jetson 4b model when ollama list is empty on jetson", () => {
-    expect(getOllamaModelOptions(() => "", FAKE_JETSON_GPU)).toEqual([DEFAULT_OLLAMA_MODEL_JETSON]);
+    // getOllamaModelOptions does not take gpu — bootstrap fallback happens in
+    // getBootstrapOllamaModelOptions (called by getDefaultOllamaModel).
     expect(getDefaultOllamaModel(() => "", FAKE_JETSON_GPU)).toBe(DEFAULT_OLLAMA_MODEL_JETSON);
   });
 
