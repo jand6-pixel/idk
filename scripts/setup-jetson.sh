@@ -32,7 +32,10 @@ NC='\033[0m'
 
 info() { echo -e "${GREEN}>>>${NC} $1"; }
 warn() { echo -e "${YELLOW}>>>${NC} $1"; }
-fail() { echo -e "${RED}>>>${NC} $1"; exit 1; }
+fail() {
+  echo -e "${RED}>>>${NC} $1"
+  exit 1
+}
 
 # ── Pre-flight checks ─────────────────────────────────────────────
 
@@ -51,7 +54,7 @@ fi
 # Verify Jetson platform
 JETSON_MODEL=""
 if [ -f /proc/device-tree/model ]; then
-  JETSON_MODEL=$(tr -d '\0' < /proc/device-tree/model)
+  JETSON_MODEL=$(tr -d '\0' </proc/device-tree/model)
 fi
 
 if ! echo "$JETSON_MODEL" | grep -qi "jetson"; then
@@ -72,8 +75,8 @@ info "Detected Jetson platform: ${JETSON_MODEL}"
 # Detect the real user (not root) for docker group add
 REAL_USER="${SUDO_USER:-$(logname 2>/dev/null || echo "")}"
 
-command -v docker > /dev/null || fail "Docker not found. Install docker.io: sudo apt-get install -y docker.io"
-command -v python3 > /dev/null || fail "python3 not found. Install with: sudo apt-get install -y python3-minimal"
+command -v docker >/dev/null || fail "Docker not found. Install docker.io: sudo apt-get install -y docker.io"
+command -v python3 >/dev/null || fail "python3 not found. Install with: sudo apt-get install -y python3-minimal"
 
 # ── 1. Docker group ───────────────────────────────────────────────
 
@@ -96,7 +99,7 @@ DAEMON_JSON="/etc/docker/daemon.json"
 NEEDS_RESTART=false
 
 configure_nvidia_runtime() {
-  if ! command -v nvidia-container-runtime > /dev/null 2>&1; then
+  if ! command -v nvidia-container-runtime >/dev/null 2>&1; then
     warn "nvidia-container-runtime not found. GPU passthrough may not work."
     warn "Install with: sudo apt-get install -y nvidia-container-toolkit"
     return
@@ -140,7 +143,7 @@ with open('$DAEMON_JSON', 'w') as f:
   else
     info "Creating Docker daemon config with NVIDIA runtime..."
     mkdir -p "$(dirname "$DAEMON_JSON")"
-    cat > "$DAEMON_JSON" <<'DAEMONJSON'
+    cat >"$DAEMON_JSON" <<'DAEMONJSON'
 {
   "runtimes": {
     "nvidia": {
@@ -167,7 +170,7 @@ modprobe xt_comment 2>/dev/null || warn "Could not load xt_comment"
 MODULES_FILE="/etc/modules-load.d/nemoclaw-jetson.conf"
 if [ ! -f "$MODULES_FILE" ]; then
   info "Persisting kernel modules for boot..."
-  cat > "$MODULES_FILE" <<'MODULES'
+  cat >"$MODULES_FILE" <<'MODULES'
 # NemoClaw: required for k3s networking inside Docker
 br_netfilter
 xt_comment
@@ -178,13 +181,13 @@ fi
 
 if [ "$NEEDS_RESTART" = true ]; then
   info "Restarting Docker daemon..."
-  if command -v systemctl > /dev/null 2>&1; then
+  if command -v systemctl >/dev/null 2>&1; then
     systemctl restart docker
   else
     service docker restart 2>/dev/null || dockerd &
   fi
   for i in $(seq 1 15); do
-    if docker info > /dev/null 2>&1; then
+    if docker info >/dev/null 2>&1; then
       break
     fi
     [ "$i" -eq 15 ] && fail "Docker didn't come back after restart. Check 'systemctl status docker'."
