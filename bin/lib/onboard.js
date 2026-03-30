@@ -566,6 +566,12 @@ function getSandboxInferenceConfig(model, provider = null, preferredInferenceApi
         supportsStore: false,
       };
       break;
+    case "ollama-local":
+    case "vllm-local":
+      providerKey = "inference";
+      primaryModelRef = `inference/${model}`;
+      inferenceBaseUrl = getLocalProviderBaseUrl(provider);
+      break;
     case "nvidia-prod":
     case "nvidia-nim":
     default:
@@ -1531,20 +1537,10 @@ async function preflight() {
     console.log("  ✓ Previous session cleaned up");
   }
 
-  // Clean up any existing nemoclaw gateway before checking ports —
-  // a previous onboard run may have left the gateway running, which
-  // would block port 8080 and cause a confusing "port in use" error.
-  run("openshell gateway destroy -g nemoclaw 2>/dev/null || true", { ignoreError: true });
-  // NOTE: Port 18789 (dashboard forward) cleanup is deferred to createSandbox()
-  // so that a no-op rerun (keeping existing sandbox) does not kill a healthy
-  // dashboard forward.
-  sleep(2);
-
-  // Required ports — only check gateway (8080) here. Port 18789 (dashboard)
-  // is managed inside createSandbox() so that re-running onboard with an
-  // existing sandbox does not fail the preflight check.
+  // Required ports — gateway (8080) and dashboard (18789)
   const requiredPorts = [
     { port: 8080, label: "OpenShell gateway" },
+    { port: 18789, label: "NemoClaw dashboard" },
   ];
   for (const { port, label } of requiredPorts) {
     const portCheck = await checkPortAvailable(port);
