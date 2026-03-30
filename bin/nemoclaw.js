@@ -37,7 +37,7 @@ const { parseGatewayInference } = require("./lib/inference-config");
 // ── Global commands ──────────────────────────────────────────────
 
 const GLOBAL_COMMANDS = new Set([
-  "onboard", "list", "deploy", "setup", "setup-spark",
+  "onboard", "list", "deploy", "setup", "setup-spark", "setup-apple",
   "start", "stop", "status", "debug", "uninstall",
   "help", "--help", "-h", "--version", "-v",
 ]);
@@ -360,6 +360,31 @@ async function setup() {
 async function setupSpark() {
   // setup-spark.sh configures Docker cgroups — it does not use NVIDIA_API_KEY.
   run(`sudo bash "${SCRIPTS}/setup-spark.sh"`);
+}
+
+async function setupApple() {
+  const arg = process.argv[3];
+  if (arg === "--help" || arg === "-h") {
+    console.error("  Usage: nemoclaw setup-apple");
+    console.error("");
+    console.error("  Verify macOS / Apple Silicon prerequisites before onboarding.");
+    console.error("");
+    console.error("  What it checks:");
+    console.error("    - macOS version and Apple Silicon / Rosetta detection");
+    console.error("    - Docker Desktop or Colima running with enough memory");
+    console.error("    - Ollama installed and bound to 0.0.0.0 for container access");
+    console.error("    - openshell CLI installed and on PATH");
+    console.error("    - Apple GPU and unified memory availability");
+    console.error("");
+    console.error("  Examples:");
+    console.error("    nemoclaw setup-apple            Run all macOS preflight checks");
+    console.error("    nemoclaw setup-apple --help      Show this help");
+    console.error("");
+    console.error("  After setup-apple passes, run:");
+    console.error("    nemoclaw onboard");
+    process.exit(0);
+  }
+  run(`bash "${SCRIPTS}/setup-apple.sh"`);
 }
 
 // eslint-disable-next-line complexity
@@ -725,6 +750,7 @@ function help() {
   ${G}Getting Started:${R}
     ${B}nemoclaw onboard${R}                 Configure inference endpoint and credentials
     nemoclaw setup-spark             Set up on DGX Spark ${D}(fixes cgroup v2 + Docker)${R}
+    nemoclaw setup-apple             Set up on macOS / Apple Silicon
 
   ${G}Sandbox Management:${R}
     ${B}nemoclaw list${R}                    List all sandboxes
@@ -781,6 +807,7 @@ const [cmd, ...args] = process.argv.slice(2);
       case "onboard":     await onboard(args); break;
       case "setup":       await setup(); break;
       case "setup-spark": await setupSpark(); break;
+      case "setup-apple": await setupApple(); break;
       case "deploy":      await deploy(args[0]); break;
       case "start":       await start(); break;
       case "stop":        stop(); break;
