@@ -32,6 +32,7 @@ const {
 const registry = require("./lib/registry");
 const nim = require("./lib/nim");
 const policies = require("./lib/policies");
+const backup = require("./lib/backup");
 const { parseGatewayInference } = require("./lib/inference-config");
 
 // ── Global commands ──────────────────────────────────────────────
@@ -39,8 +40,17 @@ const { parseGatewayInference } = require("./lib/inference-config");
 const GLOBAL_COMMANDS = new Set([
   "onboard", "list", "deploy", "setup", "setup-spark",
   "start", "stop", "status", "debug", "uninstall",
+  "backups",
+  "import",
+  "completion",
   "help", "--help", "-h", "--version", "-v",
 ]);
+
+const SANDBOX_ACTIONS = [
+  "connect", "status", "logs", "policy-add", "policy-list", "destroy", "export"
+];
+
+const SHELL_TYPES = ["bash", "zsh", "fish"];
 
 const REMOTE_UNINSTALL_URL = "https://raw.githubusercontent.com/NVIDIA/NemoClaw/refs/heads/main/uninstall.sh";
 let OPENSHELL_BIN = null;
@@ -729,6 +739,145 @@ async function sandboxDestroy(sandboxName, args = []) {
   console.log(`  ${G}✓${R} Sandbox '${sandboxName}' destroyed`);
 }
 
+/**
+ * Exports a sandbox to a backup file.
+ * @param {string} sandboxName - Name of the sandbox to export.
+ * @param {string} [exportPath] - Optional output path for the backup.
+ */
+function sandboxExport(sandboxName, exportPath) {
+  backup.exportSandbox(sandboxName, exportPath);
+}
+
+/**
+ * Lists all sandbox backups.
+ */
+function listBackups() {
+  const backups = backup.listBackups();
+  if (backups.length === 0) {
+    console.log("");
+    console.log("  No backups found.");
+    console.log("");
+    return;
+  }
+  console.log("");
+  console.log("  Backups:");
+  for (const b of backups) {
+    const sizeKb = (b.size / 1024).toFixed(1);
+    console.log(`    ${b.name} (${b.createdAt}) — ${sizeKb} KB`);
+    console.log(`      ${b.path}`);
+  }
+  console.log("");
+}
+
+/**
+ * Imports a sandbox from a backup file.
+ * @param {string} backupPath - Path to the backup file.
+ * @param {string} [newName] - Optional new name for the sandbox.
+ */
+async function importBackup(backupPath, newName) {
+  const imported = await backup.importSandbox(backupPath, newName);
+  if (!imported) {
+    process.exitCode = 1;
+  }
+}
+
+// ── Shell Completion ─────────────────────────────────────────────
+
+/**
+ * Prints shell completion script for the specified shell.
+ * @param {string} shell - Shell type (bash, zsh, or fish).
+ */
+function printCompletion(shell) {
+  if (!shell || !SHELL_TYPES.includes(shell)) {
+    console.log("  Usage: nemoclaw completion <shell>");
+    console.log("");
+    console.log("  Generate shell completion scripts.");
+    console.log("");
+    console.log("  Shells supported: bash, zsh, fish");
+    console.log("");
+    console.log("  Example:");
+    console.log("    # Bash:");
+    console.log("    nemoclaw completion bash >> ~/.bashrc");
+    console.log("");
+    console.log("    # Zsh:");
+    console.log("    nemoclaw completion zsh >> ~/.zshrc");
+    console.log("");
+    console.log("    # Fish:");
+    console.log("    nemoclaw completion fish > ~/.config/fish/completions/nemoclaw.fish");
+    return;
+  }
+
+  const globalCmds = Array.from(GLOBAL_COMMANDS).filter(c => !c.startsWith("-"));
+  let sandboxNames;
+  try {
+    sandboxNames = registry.listSandboxes().sandboxes.map(s => s.name);
+  } catch {
+    sandboxNames = [];
+  }
+
+  const sandboxNamesStr = sandboxNames.length > 0 ? sandboxNames.join(" ") : "";
+  const sandboxNamesZsh = sandboxNames.length > 0 ? sandboxNames.map(s => `"${s}"`).join(" ") : "";
+  const sandboxNamesFish = sandboxNames.length > 0 ? sandboxNames.map(s => `'${s}'`).join(" ") : "";
+
+  if (shell === "bash") {
+    console.log(`_nemoclaw_completions() {
+  local cur prev opts
+  COMPREPLY=()
+  cur="\${COMP_WORDS[COMP_CWORD]}"
+  prev="\${COMP_WORDS[COMP_CWORD-1]}"
+
+  # Global commands
+  opts="${globalCmds.join(" ")}"
+
+  # Sandbox names (if previous word is a known sandbox)
+  if [[ " ${sandboxNamesStr} " =~ " $prev " ]]; then
+    opts="${SANDBOX_ACTIONS.join(" ")}"
+  fi
+
+  # Also add sandbox names as possible first argument
+  opts="$opts ${sandboxNamesStr}"
+
+  COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
+  return 0
+}
+
+complete -F _nemoclaw_completions nemoclaw`);
+  } else if (shell === "zsh") {
+    console.log(`# nemoclaw zsh completion
+
+local -a global_cmds
+global_cmds=(${globalCmds.map(c => `"${c}"`).join(" ")})
+
+local -a sandbox_actions
+sandbox_actions=(${SANDBOX_ACTIONS.map(a => `"${a}"`).join(" ")})
+
+local -a sandbox_names
+sandbox_names=(${sandboxNamesZsh})
+
+_nemoclaw() {
+  local -a cmd
+  cmd=(\${words[1,CURRENT-1]})
+
+  # Check if first word is a sandbox name (cmd[2] is first arg, cmd[1] is command)
+  if (( \${#cmd} >= 2 )) && [[ " \${sandbox_names[@]} " =~ " \${cmd[2]} " ]]; then
+    _describe 'sandbox actions' sandbox_actions
+  else
+    _describe 'commands' global_cmds
+    _describe 'sandboxes' sandbox_names
+  fi
+}
+
+compdef _nemoclaw nemoclaw`);
+  } else if (shell === "fish") {
+    console.log(`# nemoclaw fish completion
+
+complete -c nemoclaw -f -a "${globalCmds.join(" ")} ${sandboxNamesStr}" -n "test (count (commandline -opc)) -eq 1"
+
+complete -c nemoclaw -f -a "${SANDBOX_ACTIONS.join(" ")}" -n "test (count (commandline -opc)) -ge 2; and contains -- (commandline -opc)[2] ${sandboxNamesFish}"
+`);
+  }
+}
+
 // ── Help ─────────────────────────────────────────────────────────
 
 function help() {
@@ -747,6 +896,7 @@ function help() {
     nemoclaw <name> status           Sandbox health + NIM status
     nemoclaw <name> logs ${D}[--follow]${R}  Stream sandbox logs
     nemoclaw <name> destroy          Stop NIM + delete sandbox ${D}(--yes to skip prompt)${R}
+    nemoclaw <name> export ${D}[path]${R}    Export sandbox to backup file
 
   ${G}Policy Presets:${R}
     nemoclaw <name> policy-add       Add a network or filesystem policy preset
@@ -771,6 +921,13 @@ function help() {
     --yes                            Skip the confirmation prompt
     --keep-openshell                 Leave the openshell binary installed
     --delete-models                  Remove NemoClaw-pulled Ollama models
+
+  ${G}Backup & Restore:${R}
+    nemoclaw backups                List all backups
+    nemoclaw import ${D}<path> [name]${R}   Import sandbox from backup file
+
+  Shell Completion:
+    nemoclaw completion ${D}<shell>${R}      Generate shell completion script
 
   ${D}Powered by NVIDIA OpenShell · Nemotron · Agent Toolkit
   Credentials saved in ~/.nemoclaw/credentials.json (mode 600)${R}
@@ -803,6 +960,9 @@ const [cmd, ...args] = process.argv.slice(2);
       case "debug":       debug(args); break;
       case "uninstall":   uninstall(args); break;
       case "list":        listSandboxes(); break;
+      case "backups":     listBackups(); break;
+      case "completion":   printCompletion(args[0]); break;
+      case "import":      await importBackup(args[0], args[1]); break;
       case "--version":
       case "-v": {
         const pkg = require(path.join(__dirname, "..", "package.json"));
@@ -828,9 +988,10 @@ const [cmd, ...args] = process.argv.slice(2);
       case "policy-add":  await sandboxPolicyAdd(cmd); break;
       case "policy-list": sandboxPolicyList(cmd); break;
       case "destroy":     await sandboxDestroy(cmd, actionArgs); break;
+      case "export":      sandboxExport(cmd, actionArgs[0]); break;
       default:
         console.error(`  Unknown action: ${action}`);
-        console.error(`  Valid actions: connect, status, logs, policy-add, policy-list, destroy`);
+        console.error(`  Valid actions: connect, status, logs, policy-add, policy-list, destroy, export`);
         process.exit(1);
     }
     return;
