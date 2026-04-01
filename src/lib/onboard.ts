@@ -2479,6 +2479,10 @@ async function createSandbox(
 
   // Stage build context — use the custom Dockerfile path when provided,
   // otherwise use the optimised default that only sends what the build needs.
+  // The build context contains source code, scripts, and potentially API keys
+  // in env args, so it must not persist in /tmp after a failed sandbox create.
+  // run() calls process.exit() on failure (bypassing normal control flow), so
+  // we register a process 'exit' handler to guarantee cleanup in all cases.
   let buildCtx, stagedDockerfile;
   if (fromDockerfile) {
     const fromResolved = path.resolve(fromDockerfile);
@@ -2509,6 +2513,14 @@ async function createSandbox(
   } else {
     ({ buildCtx, stagedDockerfile } = stageOptimizedSandboxBuildContext(ROOT));
   }
+  const cleanupBuildCtx = () => {
+    try {
+      fs.rmSync(buildCtx, { recursive: true, force: true });
+    } catch {
+      /* best-effort */
+    }
+  };
+  process.on("exit", cleanupBuildCtx);
 
   // Create sandbox (use -- echo to avoid dropping into interactive shell)
   // Pass the base policy so sandbox starts in proxy mode (required for policy updates later)
@@ -2667,8 +2679,11 @@ async function createSandbox(
     },
   });
 
-  // Clean up build context regardless of outcome
-  run(`rm -rf "${buildCtx}"`, { ignoreError: true });
+  // Clean up build context regardless of outcome.
+  // Use fs.rmSync instead of run() to avoid spawning a shell process.
+  // The process 'exit' handler above is a safety net for early exits.
+  cleanupBuildCtx();
+  process.removeListener("exit", cleanupBuildCtx);
 
   if (createResult.status !== 0) {
     const failure = classifySandboxCreateFailure(createResult.output);
