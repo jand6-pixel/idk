@@ -77,8 +77,9 @@ WORKDIR /sandbox
 USER sandbox
 
 # Write the COMPLETE openclaw.json including gateway config and auth token.
-# This file is immutable at runtime (Landlock read-only on /sandbox/.openclaw).
-# No runtime writes to openclaw.json are needed or possible.
+# The gateway process may update this file at runtime for legitimate config
+# changes (e.g., exec approvals). The Landlock policy + root-owned directory
+# provide the primary security boundary against agent tampering.
 # Build args (NEMOCLAW_MODEL, CHAT_UI_URL) customize per deployment.
 # Auth token is generated per build so each image has a unique token.
 RUN python3 -c "\
@@ -128,16 +129,15 @@ os.chmod(path, 0o600)"
 RUN openclaw doctor --fix > /dev/null 2>&1 || true \
     && openclaw plugins install /opt/nemoclaw > /dev/null 2>&1 || true
 
-# Lock openclaw.json via DAC: chown to root so the sandbox user cannot modify
-# it at runtime.  This works regardless of Landlock enforcement status.
-# The Landlock policy (/sandbox/.openclaw in read_only) provides defense-in-depth
-# once OpenShell enables enforcement.
+# Lock .openclaw directory and config files via DAC so the agent cannot
+# create arbitrary files, retarget symlinks, or tamper with config.
+# SECURITY: The directory stays root:root 755, all non-symlink files stay
+# root-owned and read-only. The agent (sandbox user) can only write to
+# .openclaw-data/ via the symlinks. This prevents the #514 attack chain
+# (agent modifying openclaw.json to bypass auth/CORS controls).
+# Writable state (exec-approvals, agents, etc.) lives in .openclaw-data.
 # Ref: https://github.com/NVIDIA/NemoClaw/issues/514
-# Lock the entire .openclaw directory tree.
-# SECURITY: chmod 755 (not 1777) — the sandbox user can READ but not WRITE
-# to this directory. This prevents the agent from replacing symlinks
-# (e.g., pointing /sandbox/.openclaw/hooks to an attacker-controlled path).
-# The writable state lives in .openclaw-data, reached via the symlinks.
+# Ref: https://github.com/NVIDIA/NemoClaw/issues/1027
 # hadolint ignore=DL3002
 USER root
 RUN chown root:root /sandbox/.openclaw \
@@ -146,8 +146,8 @@ RUN chown root:root /sandbox/.openclaw \
     && chmod 444 /sandbox/.openclaw/openclaw.json
 
 # Pin config hash at build time so the entrypoint can verify integrity.
-# Prevents the agent from creating a copy with a tampered config and
-# restarting the gateway pointing at it.
+# Both the hash file and openclaw.json are root:root 444 — the sandbox
+# user cannot modify either, keeping the integrity check meaningful.
 RUN sha256sum /sandbox/.openclaw/openclaw.json > /sandbox/.openclaw/.config-hash \
     && chmod 444 /sandbox/.openclaw/.config-hash \
     && chown root:root /sandbox/.openclaw/.config-hash
