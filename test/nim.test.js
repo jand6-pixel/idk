@@ -156,6 +156,7 @@ describe("nim", () => {
           nimCapable: false,
           unifiedMemory: true,
           spark: false,
+          jetson: true,
         });
       } finally {
         restore();

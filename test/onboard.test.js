@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildSandboxConfigSyncScript,
   classifySandboxCreateFailure,
+  getGatewayImageTag,
   getGatewayReuseState,
   getPortConflictServiceHints,
   getFutureShellPathHint,
@@ -27,6 +28,7 @@ import {
   classifyValidationFailure,
   isLoopbackHostname,
   normalizeProviderBaseUrl,
+  patchGatewayImageForJetson,
   patchStagedDockerfile,
   printSandboxCreateRecoveryHints,
   resolveDashboardForwardTarget,
@@ -1843,5 +1845,35 @@ const { setupInference } = require(${onboardPath});
     // Non-interactive still exits within this function
     assert.match(fnBody, /isNonInteractive\(\)/);
     assert.match(fnBody, /process\.exit\(1\)/);
+  });
+
+  it("exports getGatewayImageTag and patchGatewayImageForJetson as functions", () => {
+    assert.equal(typeof getGatewayImageTag, "function");
+    assert.equal(typeof patchGatewayImageForJetson, "function");
+  });
+
+  it("patchGatewayImageForJetson generates correct Dockerfile content with iptables-legacy", () => {
+    // Verify the function body contains the expected Dockerfile template
+    const source = fs.readFileSync(
+      path.join(import.meta.dirname, "..", "bin", "lib", "onboard.js"),
+      "utf-8",
+    );
+    const fnMatch = source.match(/function patchGatewayImageForJetson\(\)\s*\{([\s\S]*?)\n\}/);
+    assert.ok(fnMatch, "patchGatewayImageForJetson function not found");
+    const fnBody = fnMatch[1];
+    // Idempotency: checks Docker label before rebuilding
+    assert.match(fnBody, /io\.nemoclaw\.jetson-patched/);
+    assert.match(fnBody, /inspectOut === "true"/);
+    // Dockerfile template: iptables-legacy with update-alternatives and symlink fallback
+    assert.match(fnBody, /update-alternatives/);
+    assert.match(fnBody, /iptables-legacy/);
+    assert.match(fnBody, /ip6tables-legacy/);
+    assert.match(fnBody, /ln -sf/);
+    // Uses shellQuote for defensive shell interpolation
+    assert.match(fnBody, /shellQuote\(image\)/);
+    assert.match(fnBody, /shellQuote\(tmpDir\)/);
+    // Cleanup in finally block
+    assert.match(fnBody, /finally/);
+    assert.match(fnBody, /fs\.rmSync\(tmpDir/);
   });
 });

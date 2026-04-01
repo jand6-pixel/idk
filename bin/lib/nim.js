@@ -28,6 +28,7 @@ function canRunNimWithMemory(totalMemoryMB) {
   return nimImages.models.some((m) => m.minGpuMemoryMB <= totalMemoryMB);
 }
 
+// eslint-disable-next-line complexity
 function detectGpu() {
   // Try NVIDIA first — query VRAM
   try {
@@ -76,7 +77,7 @@ function detectGpu() {
       const perGpuMB = count > 0 ? Math.floor(totalMemoryMB / count) : totalMemoryMB;
       const isSpark = unifiedGpuNames.some((name) => /GB10/i.test(name));
       const isJetson =
-        unifiedGpuNames.some((name) => /orin|thor/i.test(name)) &&
+        unifiedGpuNames.some((name) => /orin|thor|xavier/i.test(name)) &&
         !unifiedGpuNames.some((name) => /geforce|rtx|quadro/i.test(name));
       return {
         type: "nvidia",

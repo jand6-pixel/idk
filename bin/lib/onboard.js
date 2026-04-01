@@ -2140,7 +2140,8 @@ async function preflight() {
 
 /** Extracts the semver tag from the installed openshell CLI version. */
 function getGatewayImageTag() {
-  const openshellVersion = runCapture("openshell --version 2>/dev/null", { ignoreError: true }) || "";
+  const openshellVersion =
+    runCapture("openshell --version 2>/dev/null", { ignoreError: true }) || "";
   const match = openshellVersion.match(/(\d+\.\d+\.\d+)/);
   return match ? match[1] : "latest";
 }
@@ -2156,10 +2157,12 @@ function patchGatewayImageForJetson() {
   const image = `ghcr.io/nvidia/openshell/cluster:${tag}`;
 
   // Check if already patched (look for our label)
-  const inspectOut = (runCapture(
-    `docker inspect --format='{{index .Config.Labels "io.nemoclaw.jetson-patched"}}' "${image}" 2>/dev/null`,
-    { ignoreError: true }
-  ) || "").trim();
+  const inspectOut = (
+    runCapture(
+      `docker inspect --format='{{index .Config.Labels "io.nemoclaw.jetson-patched"}}' ${shellQuote(image)} 2>/dev/null`,
+      { ignoreError: true },
+    ) || ""
+  ).trim();
   if (inspectOut === "true") {
     console.log("  ✓ Gateway image already patched for Jetson");
     return;
@@ -2168,7 +2171,6 @@ function patchGatewayImageForJetson() {
   console.log("  Patching gateway image for Jetson (iptables-legacy)...");
   console.log("  (this may take a moment on first run if the base image needs to be pulled)");
 
-  const os = require("os");
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nemoclaw-jetson-"));
   try {
     const dockerfile = path.join(tmpDir, "Dockerfile");
@@ -2188,10 +2190,12 @@ function patchGatewayImageForJetson() {
         `    fi`,
         `LABEL io.nemoclaw.jetson-patched="true"`,
         "",
-      ].join("\n")
+      ].join("\n"),
     );
 
-    run(`docker build --quiet -t "${image}" "${tmpDir}"`, { ignoreError: false });
+    run(`docker build --quiet -t ${shellQuote(image)} ${shellQuote(tmpDir)}`, {
+      ignoreError: false,
+    });
     console.log("  ✓ Gateway image patched for Jetson (iptables-legacy)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -4097,6 +4101,7 @@ module.exports = {
   classifySandboxCreateFailure,
   createSandbox,
   getFutureShellPathHint,
+  getGatewayImageTag,
   getGatewayStartEnv,
   getGatewayReuseState,
   getSandboxInferenceConfig,
@@ -4132,6 +4137,7 @@ module.exports = {
   arePolicyPresetsApplied,
   setupPoliciesWithSelection,
   hydrateCredentialEnv,
+  patchGatewayImageForJetson,
   shouldIncludeBuildContextPath,
   writeSandboxConfigSyncFile,
   patchStagedDockerfile,

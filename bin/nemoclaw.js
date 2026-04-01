@@ -638,6 +638,11 @@ async function setupSpark() {
   run(`sudo bash "${SCRIPTS}/setup-spark.sh"`);
 }
 
+async function setupJetson() {
+  // setup-jetson.sh configures Docker runtime + iptables-legacy for Jetson.
+  run(`sudo bash "${SCRIPTS}/setup-jetson.sh"`);
+}
+
 // eslint-disable-next-line complexity
 async function deploy(instanceName) {
   if (!instanceName) {
@@ -1132,6 +1137,7 @@ function help() {
   ${G}Getting Started:${R}
     ${B}nemoclaw onboard${R}                 Configure inference endpoint and credentials
     nemoclaw setup-spark             Set up on DGX Spark ${D}(fixes cgroup v2 + Docker)${R}
+    nemoclaw setup-jetson            Set up on Jetson ${D}(Docker runtime + iptables-legacy)${R}
 
   ${G}Sandbox Management:${R}
     ${B}nemoclaw list${R}                    List all sandboxes
@@ -1194,11 +1200,9 @@ const [cmd, ...args] = process.argv.slice(2);
       case "setup-spark":
         await setupSpark();
         break;
-      case "setup-jetson": {
-        const { setupJetson } = require("./lib/local-inference");
+      case "setup-jetson":
         await setupJetson();
         break;
-      }
       case "deploy":
         await deploy(args[0]);
         break;
