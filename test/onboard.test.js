@@ -1852,28 +1852,168 @@ const { setupInference } = require(${onboardPath});
     assert.equal(typeof patchGatewayImageForJetson, "function");
   });
 
-  it("patchGatewayImageForJetson generates correct Dockerfile content with iptables-legacy", () => {
-    // Verify the function body contains the expected Dockerfile template
-    const source = fs.readFileSync(
-      path.join(import.meta.dirname, "..", "bin", "lib", "onboard.js"),
-      "utf-8",
-    );
-    const fnMatch = source.match(/function patchGatewayImageForJetson\(\)\s*\{([\s\S]*?)\n\}/);
-    assert.ok(fnMatch, "patchGatewayImageForJetson function not found");
-    const fnBody = fnMatch[1];
-    // Idempotency: checks Docker label before rebuilding
-    assert.match(fnBody, /io\.nemoclaw\.jetson-patched/);
-    assert.match(fnBody, /inspectOut === "true"/);
-    // Dockerfile template: iptables-legacy with update-alternatives and symlink fallback
-    assert.match(fnBody, /update-alternatives/);
-    assert.match(fnBody, /iptables-legacy/);
-    assert.match(fnBody, /ip6tables-legacy/);
-    assert.match(fnBody, /ln -sf/);
-    // Uses shellQuote for defensive shell interpolation
-    assert.match(fnBody, /shellQuote\(image\)/);
-    assert.match(fnBody, /shellQuote\(tmpDir\)/);
-    // Cleanup in finally block
-    assert.match(fnBody, /finally/);
-    assert.match(fnBody, /fs\.rmSync\(tmpDir/);
+  it("patchGatewayImageForJetson skips rebuild when image is already patched (idempotency)", () => {
+    const repoRoot = path.join(import.meta.dirname, "..");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nemoclaw-jetson-patch-idem-"));
+    const scriptPath = path.join(tmpDir, "jetson-patch-idempotent.js");
+    const fakeBin = path.join(tmpDir, "bin");
+    const onboardPath = JSON.stringify(path.join(repoRoot, "bin", "lib", "onboard.js"));
+    const runnerPath = JSON.stringify(path.join(repoRoot, "bin", "lib", "runner.js"));
+
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.writeFileSync(path.join(fakeBin, "openshell"), "#!/usr/bin/env bash\necho 0.0.10\n", {
+      mode: 0o755,
+    });
+
+    const script = String.raw`
+const runner = require(${runnerPath});
+const commands = [];
+runner.run = (command, opts = {}) => {
+  commands.push({ command, type: "run" });
+  return { status: 0 };
+};
+runner.runCapture = (command) => {
+  commands.push({ command, type: "runCapture" });
+  if (command.includes("openshell --version")) return "0.0.10";
+  // Already patched — docker inspect returns "true"
+  if (command.includes("docker inspect") && command.includes("jetson-patched")) return "true";
+  return "";
+};
+
+const { patchGatewayImageForJetson } = require(${onboardPath});
+patchGatewayImageForJetson();
+
+// No docker build should have been called
+const buildCalls = commands.filter(c => c.command && c.command.includes("docker build"));
+console.log(JSON.stringify({ buildCalls: buildCalls.length, totalCommands: commands.length }));
+`;
+    fs.writeFileSync(scriptPath, script);
+
+    const result = spawnSync(process.execPath, [scriptPath], {
+      cwd: repoRoot,
+      encoding: "utf-8",
+      env: { ...process.env, HOME: tmpDir, PATH: `${fakeBin}:${process.env.PATH || ""}` },
+    });
+
+    assert.equal(result.status, 0, `stderr: ${result.stderr}`);
+    const output = JSON.parse(result.stdout.trim().split("\n").pop());
+    assert.equal(output.buildCalls, 0, "docker build should NOT be called when already patched");
+  });
+
+  it("patchGatewayImageForJetson builds image when not yet patched", () => {
+    const repoRoot = path.join(import.meta.dirname, "..");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nemoclaw-jetson-patch-build-"));
+    const scriptPath = path.join(tmpDir, "jetson-patch-build.js");
+    const fakeBin = path.join(tmpDir, "bin");
+    const onboardPath = JSON.stringify(path.join(repoRoot, "bin", "lib", "onboard.js"));
+    const runnerPath = JSON.stringify(path.join(repoRoot, "bin", "lib", "runner.js"));
+
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.writeFileSync(path.join(fakeBin, "openshell"), "#!/usr/bin/env bash\necho 0.0.10\n", {
+      mode: 0o755,
+    });
+
+    const script = String.raw`
+const runner = require(${runnerPath});
+const commands = [];
+runner.run = (command, opts = {}) => {
+  commands.push({ command, type: "run" });
+  return { status: 0 };
+};
+runner.runCapture = (command) => {
+  commands.push({ command, type: "runCapture" });
+  if (command.includes("openshell --version")) return "0.0.10";
+  // Not yet patched — docker inspect returns empty
+  if (command.includes("docker inspect") && command.includes("jetson-patched")) return "";
+  return "";
+};
+
+const { patchGatewayImageForJetson } = require(${onboardPath});
+patchGatewayImageForJetson();
+
+const buildCalls = commands.filter(c => c.command && c.command.includes("docker build"));
+const buildCmd = buildCalls.length > 0 ? buildCalls[0].command : "";
+console.log(JSON.stringify({
+  buildCalls: buildCalls.length,
+  usesShellQuote: buildCmd.includes("'ghcr.io/nvidia/openshell/cluster:0.0.10'"),
+  hasImage: buildCmd.includes("ghcr.io/nvidia/openshell/cluster:0.0.10"),
+}));
+`;
+    fs.writeFileSync(scriptPath, script);
+
+    const result = spawnSync(process.execPath, [scriptPath], {
+      cwd: repoRoot,
+      encoding: "utf-8",
+      env: { ...process.env, HOME: tmpDir, PATH: `${fakeBin}:${process.env.PATH || ""}` },
+    });
+
+    assert.equal(result.status, 0, `stderr: ${result.stderr}`);
+    const output = JSON.parse(result.stdout.trim().split("\n").pop());
+    assert.equal(output.buildCalls, 1, "docker build should be called once");
+    assert.ok(output.hasImage, "docker build should reference the correct image tag");
+    assert.ok(output.usesShellQuote, "docker build should use shellQuote for image name");
+  });
+
+  it("patchGatewayImageForJetson cleans up temp directory even on build failure", () => {
+    const repoRoot = path.join(import.meta.dirname, "..");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nemoclaw-jetson-patch-cleanup-"));
+    const scriptPath = path.join(tmpDir, "jetson-patch-cleanup.js");
+    const fakeBin = path.join(tmpDir, "bin");
+    const onboardPath = JSON.stringify(path.join(repoRoot, "bin", "lib", "onboard.js"));
+    const runnerPath = JSON.stringify(path.join(repoRoot, "bin", "lib", "runner.js"));
+    const fsPath = JSON.stringify("fs");
+    const osPath = JSON.stringify("os");
+
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.writeFileSync(path.join(fakeBin, "openshell"), "#!/usr/bin/env bash\necho 0.0.10\n", {
+      mode: 0o755,
+    });
+
+    const script = String.raw`
+const fs = require(${fsPath});
+const nodeOs = require(${osPath});
+const runner = require(${runnerPath});
+
+runner.run = (command) => {
+  if (command.includes("docker build")) {
+    throw new Error("simulated docker build failure");
+  }
+  return { status: 0 };
+};
+runner.runCapture = (command) => {
+  if (command.includes("openshell --version")) return "0.0.10";
+  if (command.includes("docker inspect") && command.includes("jetson-patched")) return "";
+  return "";
+};
+
+const { patchGatewayImageForJetson } = require(${onboardPath});
+
+// Collect temp dirs before
+const tmpBefore = fs.readdirSync(nodeOs.tmpdir()).filter(d => d.startsWith("nemoclaw-jetson-"));
+
+let threw = false;
+try {
+  patchGatewayImageForJetson();
+} catch (e) {
+  threw = true;
+}
+
+// Check that no new nemoclaw-jetson-* temp dirs remain
+const tmpAfter = fs.readdirSync(nodeOs.tmpdir()).filter(d => d.startsWith("nemoclaw-jetson-"));
+const newDirs = tmpAfter.filter(d => !tmpBefore.includes(d));
+console.log(JSON.stringify({ threw, leakedDirs: newDirs.length }));
+`;
+    fs.writeFileSync(scriptPath, script);
+
+    const result = spawnSync(process.execPath, [scriptPath], {
+      cwd: repoRoot,
+      encoding: "utf-8",
+      env: { ...process.env, HOME: tmpDir, PATH: `${fakeBin}:${process.env.PATH || ""}` },
+    });
+
+    assert.equal(result.status, 0, `stderr: ${result.stderr}`);
+    const output = JSON.parse(result.stdout.trim().split("\n").pop());
+    assert.ok(output.threw, "should throw on docker build failure");
+    assert.equal(output.leakedDirs, 0, "temp directory should be cleaned up in finally block");
   });
 });
