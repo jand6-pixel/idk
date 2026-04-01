@@ -25,6 +25,27 @@ DEFAULT_NEMOCLAW_VERSION="0.1.0"
 TOTAL_STEPS=3
 
 resolve_installer_version() {
+  # Prefer git tags (works in dev clones and CI)
+  if command -v git &>/dev/null && [[ -d "${SCRIPT_DIR}/.git" ]]; then
+    local git_ver=""
+    if git_ver="$(git -C "$SCRIPT_DIR" describe --tags --match 'v*' 2>/dev/null)"; then
+      git_ver="${git_ver#v}"
+      if [[ -n "$git_ver" ]]; then
+        printf "%s" "$git_ver"
+        return
+      fi
+    fi
+  fi
+  # Fall back to .version file (stamped during install)
+  if [[ -f "${SCRIPT_DIR}/.version" ]]; then
+    local file_ver
+    file_ver="$(cat "${SCRIPT_DIR}/.version")"
+    if [[ -n "$file_ver" ]]; then
+      printf "%s" "$file_ver"
+      return
+    fi
+  fi
+  # Last resort: package.json
   local package_json="${SCRIPT_DIR}/package.json"
   local version=""
   if [[ -f "$package_json" ]]; then
@@ -36,28 +57,12 @@ resolve_installer_version() {
 NEMOCLAW_VERSION="$(resolve_installer_version)"
 
 # Resolve which Git ref to install from.
-# Priority: NEMOCLAW_INSTALL_TAG env var > GitHub releases API > "main" fallback.
+# Priority: NEMOCLAW_INSTALL_TAG env var > "latest" tag.
 resolve_release_tag() {
   # Allow explicit override (for CI, pinning, or testing).
-  if [[ -n "${NEMOCLAW_INSTALL_TAG:-}" ]]; then
-    printf "%s" "$NEMOCLAW_INSTALL_TAG"
-    return 0
-  fi
-
-  # Query the GitHub releases API for the latest published release.
-  local response tag
-  response="$(curl -fsSL --max-time 10 \
-    https://api.github.com/repos/NVIDIA/NemoClaw/releases/latest 2>/dev/null)" || true
-  tag="$(printf '%s' "$response" \
-    | grep '"tag_name"' \
-    | sed -E 's/.*"tag_name":[[:space:]]*"([^"]+)".*/\1/' \
-    | head -1 || true)"
-
-  if [[ -n "$tag" && "$tag" =~ ^v[0-9] ]]; then
-    printf "%s" "$tag"
-  else
-    printf "main"
-  fi
+  # Otherwise default to the "latest" tag, which we maintain to point at
+  # the commit we want everybody to install.
+  printf "%s" "${NEMOCLAW_INSTALL_TAG:-latest}"
 }
 
 # ---------------------------------------------------------------------------
@@ -90,6 +95,25 @@ error() {
   exit 1
 }
 ok() { printf "  ${C_GREEN}✓${C_RESET}  %s\n" "$*"; }
+
+verify_downloaded_script() {
+  local file="$1" label="${2:-script}"
+  if [ ! -s "$file" ]; then
+    error "$label installer download is empty or missing"
+  fi
+  if ! head -1 "$file" | grep -qE '^#!.*(sh|bash)'; then
+    error "$label installer does not start with a shell shebang — possible download corruption"
+  fi
+  local hash
+  if command -v sha256sum >/dev/null 2>&1; then
+    hash="$(sha256sum "$file" | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    hash="$(shasum -a 256 "$file" | awk '{print $1}')"
+  fi
+  if [ -n "${hash:-}" ]; then
+    info "$label installer SHA-256: $hash"
+  fi
+}
 
 resolve_default_sandbox_name() {
   local registry_file="${HOME}/.nemoclaw/sandboxes.json"
@@ -292,8 +316,11 @@ version_gte() {
 # Ensure nvm environment is loaded in the current shell.
 # Skip if node is already on PATH — sourcing nvm.sh can reset PATH and
 # override the caller's node/npm (e.g. in test environments with stubs).
+# Pass --force to load nvm even when node is on PATH (needed when upgrading).
 ensure_nvm_loaded() {
-  command -v node &>/dev/null && return 0
+  if [[ "${1:-}" != "--force" ]]; then
+    command -v node &>/dev/null && return 0
+  fi
   if [[ -z "${NVM_DIR:-}" ]]; then
     export NVM_DIR="$HOME/.nvm"
   fi
@@ -359,8 +386,65 @@ ensure_nemoclaw_shim() {
   mkdir -p "$NEMOCLAW_SHIM_DIR"
   ln -sfn "$npm_bin/nemoclaw" "$shim_path"
   refresh_path
+  ensure_local_bin_in_profile
   info "Created user-local shim at $shim_path"
   return 0
+}
+
+# Add ~/.local/bin (and for fish, the nvm node bin) to the user's shell
+# profile PATH so that nemoclaw, openshell, and any future tools installed
+# there are discoverable in new terminal sessions.
+# Idempotent — skips if the marker comment is already present.
+ensure_local_bin_in_profile() {
+  local profile
+  profile="$(detect_shell_profile)"
+  [[ -n "$profile" ]] || return 0
+
+  # Already present — nothing to do.
+  if [[ -f "$profile" ]] && grep -qF '# NemoClaw PATH setup' "$profile" 2>/dev/null; then
+    return 0
+  fi
+
+  local shell_name
+  shell_name="$(basename "${SHELL:-bash}")"
+
+  local local_bin="$NEMOCLAW_SHIM_DIR"
+
+  case "$shell_name" in
+    fish)
+      # fish needs both ~/.local/bin and the nvm node bin (nvm doesn't support fish).
+      local node_bin=""
+      node_bin="$(command -v node 2>/dev/null)" || true
+      if [[ -n "$node_bin" ]]; then
+        node_bin="$(dirname "$node_bin")"
+      fi
+      {
+        printf '\n# NemoClaw PATH setup\n'
+        printf 'fish_add_path --path --append "%s"\n' "$local_bin"
+        if [[ -n "$node_bin" ]]; then
+          printf 'fish_add_path --path --append "%s"\n' "$node_bin"
+        fi
+        printf '# end NemoClaw PATH setup\n'
+      } >>"$profile"
+      ;;
+    tcsh | csh)
+      {
+        printf '\n# NemoClaw PATH setup\n'
+        # shellcheck disable=SC2016
+        printf 'setenv PATH "%s:${PATH}"\n' "$local_bin"
+        printf '# end NemoClaw PATH setup\n'
+      } >>"$profile"
+      ;;
+    *)
+      # bash, zsh, and others — nvm already handles node PATH for these shells.
+      {
+        printf '\n# NemoClaw PATH setup\n'
+        # shellcheck disable=SC2016
+        printf 'export PATH="%s:$PATH"\n' "$local_bin"
+        printf '# end NemoClaw PATH setup\n'
+      } >>"$profile"
+      ;;
+  esac
 }
 
 version_major() {
@@ -392,11 +476,19 @@ ensure_supported_runtime() {
 # ---------------------------------------------------------------------------
 install_nodejs() {
   if command_exists node; then
-    info "Node.js found: $(node --version)"
-    return
+    local current_version current_npm_major
+    current_version="$(node --version 2>/dev/null || true)"
+    current_npm_major="$(version_major "$(npm --version 2>/dev/null || echo 0)")"
+    if version_gte "${current_version#v}" "$MIN_NODE_VERSION" \
+      && [[ "$current_npm_major" =~ ^[0-9]+$ ]] \
+      && ((current_npm_major >= MIN_NPM_MAJOR)); then
+      info "Node.js found: ${current_version}"
+      return
+    fi
+    warn "Node.js ${current_version}, npm major ${current_npm_major:-unknown} found but NemoClaw requires Node.js >=${MIN_NODE_VERSION} and npm >=${MIN_NPM_MAJOR} — upgrading via nvm…"
+  else
+    info "Node.js not found — installing via nvm…"
   fi
-
-  info "Node.js not found — installing via nvm…"
   # IMPORTANT: update NVM_SHA256 when changing NVM_VERSION
   local NVM_VERSION="v0.40.4"
   local NVM_SHA256="4b7412c49960c7d31e8df72da90c1fb5b8cccb419ac99537b737028d497aba4f"
@@ -423,10 +515,11 @@ install_nodejs() {
   info "nvm installer integrity verified"
   spin "Installing nvm..." bash "$nvm_tmp"
   rm -f "$nvm_tmp"
-  ensure_nvm_loaded
+  ensure_nvm_loaded --force
   spin "Installing Node.js 22..." bash -c ". \"$NVM_DIR/nvm.sh\" && nvm install 22 --no-progress"
-  ensure_nvm_loaded
+  ensure_nvm_loaded --force
   nvm use 22 --silent
+  nvm alias default 22 2>/dev/null || true
   info "Node.js installed: $(node --version)"
 }
 
@@ -473,14 +566,26 @@ install_or_upgrade_ollama() {
       info "Ollama v${current} meets minimum requirement (>= v${OLLAMA_MIN_VERSION})"
     else
       info "Ollama v${current:-unknown} is below v${OLLAMA_MIN_VERSION} — upgrading…"
-      curl -fsSL https://ollama.com/install.sh | sh
+      (
+        tmpdir="$(mktemp -d)"
+        trap 'rm -rf "$tmpdir"' EXIT
+        curl -fsSL https://ollama.com/install.sh -o "$tmpdir/install_ollama.sh"
+        verify_downloaded_script "$tmpdir/install_ollama.sh" "Ollama"
+        sh "$tmpdir/install_ollama.sh"
+      )
       info "Ollama upgraded to $(get_ollama_version)"
     fi
   else
     # No ollama — only install if a GPU is present
     if detect_gpu; then
       info "GPU detected — installing Ollama…"
-      curl -fsSL https://ollama.com/install.sh | sh
+      (
+        tmpdir="$(mktemp -d)"
+        trap 'rm -rf "$tmpdir"' EXIT
+        curl -fsSL https://ollama.com/install.sh -o "$tmpdir/install_ollama.sh"
+        verify_downloaded_script "$tmpdir/install_ollama.sh" "Ollama"
+        sh "$tmpdir/install_ollama.sh"
+      )
       info "Ollama installed: v$(get_ollama_version)"
     else
       warn "No GPU detected — skipping Ollama installation."
@@ -501,6 +606,44 @@ install_or_upgrade_ollama() {
     info "Pulling nemotron-3-nano:30b…"
     ollama pull nemotron-3-nano:30b
   fi
+}
+
+# ---------------------------------------------------------------------------
+# Fix npm permissions for global installs (Linux only).
+# If the npm global prefix points to a system directory (e.g. /usr or
+# /usr/local) the user likely lacks write permissions and npm link will fail
+# with EACCES.  Redirect the prefix to ~/.npm-global so the install succeeds
+# without sudo.
+# ---------------------------------------------------------------------------
+fix_npm_permissions() {
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    return 0
+  fi
+
+  local npm_prefix
+  npm_prefix="$(npm config get prefix 2>/dev/null || true)"
+  if [[ -z "$npm_prefix" ]]; then
+    return 0
+  fi
+
+  if [[ -w "$npm_prefix" || -w "$npm_prefix/lib" ]]; then
+    return 0
+  fi
+
+  info "npm global prefix '${npm_prefix}' is not writable — configuring user-local installs"
+  mkdir -p "$HOME/.npm-global"
+  npm config set prefix "$HOME/.npm-global"
+
+  # shellcheck disable=SC2016
+  local path_line='export PATH="$HOME/.npm-global/bin:$PATH"'
+  for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+    if [[ -f "$rc" ]] && ! grep -q ".npm-global" "$rc"; then
+      printf '\n# Added by NemoClaw installer\n%s\n' "$path_line" >>"$rc"
+    fi
+  done
+
+  export PATH="$HOME/.npm-global/bin:$PATH"
+  ok "npm configured for user-local installs (~/.npm-global)"
 }
 
 # ---------------------------------------------------------------------------
@@ -571,6 +714,14 @@ install_nemoclaw() {
     rm -rf "$nemoclaw_src"
     mkdir -p "$(dirname "$nemoclaw_src")"
     spin "Cloning NemoClaw source" git clone --depth 1 --branch "$release_ref" https://github.com/NVIDIA/NemoClaw.git "$nemoclaw_src"
+    # Fetch version tags into the shallow clone so `git describe --tags
+    # --match "v*"` works at runtime (the shallow clone only has the
+    # single ref we asked for).
+    git -C "$nemoclaw_src" fetch --depth=1 origin 'refs/tags/v*:refs/tags/v*' 2>/dev/null || true
+    # Also stamp .version as a fallback for environments where git is
+    # unavailable or tags are pruned later.
+    git -C "$nemoclaw_src" describe --tags --match 'v*' 2>/dev/null \
+      | sed 's/^v//' >"$nemoclaw_src/.version" || true
     spin "Preparing OpenClaw package" bash -c "$(declare -f info warn pre_extract_openclaw); pre_extract_openclaw \"\$1\"" _ "$nemoclaw_src" \
       || warn "Pre-extraction failed — npm install may fail if openclaw tarball is broken"
     spin "Installing NemoClaw dependencies" bash -c "cd \"$nemoclaw_src\" && npm install --ignore-scripts"
@@ -588,6 +739,7 @@ install_nemoclaw() {
 verify_nemoclaw() {
   if command_exists nemoclaw; then
     NEMOCLAW_READY_NOW=true
+    ensure_nemoclaw_shim || true
     info "Verified: nemoclaw is available at $(command -v nemoclaw)"
     return 0
   fi
@@ -728,6 +880,7 @@ main() {
 
   step 2 "NemoClaw CLI"
   # install_or_upgrade_ollama
+  fix_npm_permissions
   install_nemoclaw
   verify_nemoclaw
 

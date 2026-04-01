@@ -6,11 +6,14 @@ import { describe, it, expect } from "vitest";
 import {
   CONTAINER_REACHABILITY_IMAGE,
   DEFAULT_OLLAMA_MODEL,
+  LARGE_OLLAMA_MIN_MEMORY_MB,
   DEFAULT_OLLAMA_MODEL_JETSON,
   getDefaultOllamaModel,
+  getBootstrapOllamaModelOptions,
   getLocalProviderBaseUrl,
   getLocalProviderContainerReachabilityCheck,
   getLocalProviderHealthCheck,
+  getLocalProviderValidationBaseUrl,
   getOllamaModelOptions,
   getOllamaProbeCommand,
   getOllamaWarmupCommand,
@@ -20,7 +23,7 @@ import {
   validateLocalProvider,
 } from "../bin/lib/local-inference";
 
-const FAKE_JETSON_GPU = { type: "nvidia", jetson: true, totalMemoryMB: 7619 };
+const FAKE_JETSON_GPU = { type: "nvidia", totalMemoryMB: 7627, jetson: true, unifiedMemory: true };
 
 describe("local inference helpers", () => {
   it("returns the expected base URL for vllm-local", () => {
@@ -31,13 +34,36 @@ describe("local inference helpers", () => {
     expect(getLocalProviderBaseUrl("ollama-local")).toBe("http://host.openshell.internal:11434/v1");
   });
 
+  it("returns null for unknown local provider URLs", () => {
+    expect(getLocalProviderBaseUrl("unknown-provider")).toBeNull();
+    expect(getLocalProviderValidationBaseUrl("unknown-provider")).toBeNull();
+    expect(getLocalProviderHealthCheck("unknown-provider")).toBeNull();
+    expect(getLocalProviderContainerReachabilityCheck("unknown-provider")).toBeNull();
+  });
+
+  it("returns the expected validation URL for vllm-local", () => {
+    expect(getLocalProviderValidationBaseUrl("vllm-local")).toBe("http://localhost:8000/v1");
+  });
+
   it("returns the expected health check command for ollama-local", () => {
-    expect(getLocalProviderHealthCheck("ollama-local")).toBe("curl -sf http://localhost:11434/api/tags 2>/dev/null");
+    expect(getLocalProviderHealthCheck("ollama-local")).toBe(
+      "curl -sf http://localhost:11434/api/tags 2>/dev/null",
+    );
+  });
+
+  it("returns the expected validation and health check commands for vllm-local", () => {
+    expect(getLocalProviderValidationBaseUrl("ollama-local")).toBe("http://localhost:11434/v1");
+    expect(getLocalProviderHealthCheck("vllm-local")).toBe(
+      "curl -sf http://localhost:8000/v1/models 2>/dev/null",
+    );
+    expect(getLocalProviderContainerReachabilityCheck("vllm-local")).toBe(
+      `docker run --rm --add-host host.openshell.internal:host-gateway ${CONTAINER_REACHABILITY_IMAGE} -sf http://host.openshell.internal:8000/v1/models 2>/dev/null`,
+    );
   });
 
   it("returns the expected container reachability command for ollama-local", () => {
     expect(getLocalProviderContainerReachabilityCheck("ollama-local")).toBe(
-      `docker run --rm --add-host host.openshell.internal:host-gateway ${CONTAINER_REACHABILITY_IMAGE} -sf http://host.openshell.internal:11434/api/tags 2>/dev/null`
+      `docker run --rm --add-host host.openshell.internal:host-gateway ${CONTAINER_REACHABILITY_IMAGE} -sf http://host.openshell.internal:11434/api/tags 2>/dev/null`,
     );
   });
 
@@ -74,19 +100,41 @@ describe("local inference helpers", () => {
     expect(result.message).toMatch(/http:\/\/localhost:8000/);
   });
 
+  it("returns a clear error when vllm-local is not reachable from containers", () => {
+    let callCount = 0;
+    const result = validateLocalProvider("vllm-local", () => {
+      callCount += 1;
+      return callCount === 1 ? '{"data":[]}' : "";
+    });
+    expect(result.ok).toBe(false);
+    expect(result.message).toMatch(/host\.openshell\.internal:8000/);
+  });
+
+  it("treats unknown local providers as already valid", () => {
+    expect(validateLocalProvider("custom-provider", () => "")).toEqual({ ok: true });
+  });
+
   it("parses model names from ollama list output", () => {
-    expect(parseOllamaList(
-      [
-        "NAME                        ID              SIZE      MODIFIED",
-        "nemotron-3-nano:30b         abc123          24 GB     2 hours ago",
-        "qwen3:32b                   def456          20 GB     1 day ago",
-      ].join("\n"),
-    )).toEqual(["nemotron-3-nano:30b", "qwen3:32b"]);
+    expect(
+      parseOllamaList(
+        [
+          "NAME                        ID              SIZE      MODIFIED",
+          "nemotron-3-nano:30b         abc123          24 GB     2 hours ago",
+          "qwen3:32b                   def456          20 GB     1 day ago",
+        ].join("\n"),
+      ),
+    ).toEqual(["nemotron-3-nano:30b", "qwen3:32b"]);
+  });
+
+  it("ignores headers and blank lines in ollama list output", () => {
+    expect(parseOllamaList("NAME ID SIZE MODIFIED\n\n")).toEqual([]);
   });
 
   it("returns parsed ollama model options when available", () => {
     expect(
-      getOllamaModelOptions(() => "nemotron-3-nano:30b  abc  24 GB  now\nqwen3:32b  def  20 GB  now")
+      getOllamaModelOptions(
+        () => "nemotron-3-nano:30b  abc  24 GB  now\nqwen3:32b  def  20 GB  now",
+      ),
     ).toEqual(["nemotron-3-nano:30b", "qwen3:32b"]);
   });
 
@@ -94,13 +142,18 @@ describe("local inference helpers", () => {
     expect(
       parseOllamaTags(
         JSON.stringify({
-          models: [
-            { name: "nemotron-3-nano:30b" },
-            { name: "qwen2.5:7b" },
-          ],
-        })
-      )
+          models: [{ name: "nemotron-3-nano:30b" }, { name: "qwen2.5:7b" }],
+        }),
+      ),
     ).toEqual(["nemotron-3-nano:30b", "qwen2.5:7b"]);
+  });
+
+  it("returns no tags for malformed Ollama API output", () => {
+    expect(parseOllamaTags("{not-json")).toEqual([]);
+    expect(parseOllamaTags(JSON.stringify({ models: null }))).toEqual([]);
+    expect(parseOllamaTags(JSON.stringify({ models: [{}, { name: "qwen2.5:7b" }] }))).toEqual([
+      "qwen2.5:7b",
+    ]);
   });
 
   it("prefers Ollama /api/tags over parsing the CLI list output", () => {
@@ -112,7 +165,7 @@ describe("local inference helpers", () => {
           return JSON.stringify({ models: [{ name: "qwen2.5:7b" }] });
         }
         return "";
-      })
+      }),
     ).toEqual(["qwen2.5:7b"]);
   });
 
@@ -122,33 +175,28 @@ describe("local inference helpers", () => {
 
   it("prefers the default ollama model when present", () => {
     expect(
-      getDefaultOllamaModel(() => "qwen3:32b  abc  20 GB  now\nnemotron-3-nano:30b  def  24 GB  now")
+      getDefaultOllamaModel(
+        () => "qwen3:32b  abc  20 GB  now\nnemotron-3-nano:30b  def  24 GB  now",
+      ),
     ).toBe(DEFAULT_OLLAMA_MODEL);
   });
 
   it("falls back to the first listed ollama model when the default is absent", () => {
     expect(
-      getDefaultOllamaModel(() => "qwen3:32b  abc  20 GB  now\ngemma3:4b  def  3 GB  now")
+      getDefaultOllamaModel(() => "qwen3:32b  abc  20 GB  now\ngemma3:4b  def  3 GB  now"),
     ).toBe("qwen3:32b");
   });
 
-  it("returns jetson 4b model as default on jetson when available", () => {
-    const list = `nemotron-3-nano:4b  abc  2.8 GB  now\nqwen3:32b  def  20 GB  now`;
+  it("falls back to bootstrap model options when no Ollama models are installed", () => {
+    expect(getBootstrapOllamaModelOptions(null)).toEqual(["qwen2.5:7b"]);
     expect(
-      getDefaultOllamaModel(() => list, FAKE_JETSON_GPU),
-    ).toBe(DEFAULT_OLLAMA_MODEL_JETSON);
-  });
-
-  it("falls back to jetson 4b model when ollama list is empty on jetson", () => {
-    // getOllamaModelOptions does not take gpu — bootstrap fallback happens in
-    // getBootstrapOllamaModelOptions (called by getDefaultOllamaModel).
-    expect(getDefaultOllamaModel(() => "", FAKE_JETSON_GPU)).toBe(DEFAULT_OLLAMA_MODEL_JETSON);
-  });
-
-  it("falls back to first available model on jetson when 4b is absent", () => {
-    expect(
-      getDefaultOllamaModel(() => "qwen3:4b  abc  3 GB  now", FAKE_JETSON_GPU),
-    ).toBe("qwen3:4b");
+      getBootstrapOllamaModelOptions({ totalMemoryMB: LARGE_OLLAMA_MIN_MEMORY_MB - 1 }),
+    ).toEqual(["qwen2.5:7b"]);
+    expect(getBootstrapOllamaModelOptions({ totalMemoryMB: LARGE_OLLAMA_MIN_MEMORY_MB })).toEqual([
+      "qwen2.5:7b",
+      DEFAULT_OLLAMA_MODEL,
+    ]);
+    expect(getDefaultOllamaModel(() => "", { totalMemoryMB: 16384 })).toBe("qwen2.5:7b");
   });
 
   it("builds a background warmup command for ollama models", () => {
@@ -156,6 +204,12 @@ describe("local inference helpers", () => {
     expect(command).toMatch(/^nohup curl -s http:\/\/localhost:11434\/api\/generate /);
     expect(command).toMatch(/"model":"nemotron-3-nano:30b"/);
     expect(command).toMatch(/"keep_alive":"15m"/);
+  });
+
+  it("supports custom probe and warmup tuning", () => {
+    expect(getOllamaWarmupCommand("qwen2.5:7b", "30m")).toMatch(/"keep_alive":"30m"/);
+    expect(getOllamaProbeCommand("qwen2.5:7b", 30, "5m")).toMatch(/--max-time 30/);
+    expect(getOllamaProbeCommand("qwen2.5:7b", 30, "5m")).toMatch(/"keep_alive":"5m"/);
   });
 
   it("builds a foreground probe command for ollama models", () => {
@@ -171,19 +225,32 @@ describe("local inference helpers", () => {
   });
 
   it("fails ollama model validation when Ollama returns an error payload", () => {
-    const result = validateOllamaModel(
-      "gabegoodhart/minimax-m2.1:latest",
-      () => JSON.stringify({ error: "model requires more system memory" }),
+    const result = validateOllamaModel("gabegoodhart/minimax-m2.1:latest", () =>
+      JSON.stringify({ error: "model requires more system memory" }),
     );
     expect(result.ok).toBe(false);
     expect(result.message).toMatch(/requires more system memory/);
   });
 
   it("passes ollama model validation when the probe returns a normal payload", () => {
-    const result = validateOllamaModel(
-      "nemotron-3-nano:30b",
-      () => JSON.stringify({ model: "nemotron-3-nano:30b", response: "hello", done: true }),
+    const result = validateOllamaModel("nemotron-3-nano:30b", () =>
+      JSON.stringify({ model: "nemotron-3-nano:30b", response: "hello", done: true }),
     );
     expect(result).toEqual({ ok: true });
   });
+
+  it("treats non-JSON probe output as success once the model responds", () => {
+    expect(validateOllamaModel("nemotron-3-nano:30b", () => "ok")).toEqual({ ok: true });
+  });
+
+  it("returns jetson 4b model as default on jetson when available", () => {
+    const list = "nemotron-3-nano:4b  abc  2.8 GB  now\nqwen3:32b  def  20 GB  now";
+    expect(getDefaultOllamaModel(() => list, FAKE_JETSON_GPU)).toBe(DEFAULT_OLLAMA_MODEL_JETSON);
+  });
+
+  it("falls back to jetson 4b model when ollama list is empty on jetson", () => {
+    expect(getBootstrapOllamaModelOptions(FAKE_JETSON_GPU)).toEqual([DEFAULT_OLLAMA_MODEL_JETSON]);
+    expect(getDefaultOllamaModel(() => "", FAKE_JETSON_GPU)).toBe(DEFAULT_OLLAMA_MODEL_JETSON);
+  });
+
 });
