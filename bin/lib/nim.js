@@ -28,146 +28,158 @@ function canRunNimWithMemory(totalMemoryMB) {
   return nimImages.models.some((m) => m.minGpuMemoryMB <= totalMemoryMB);
 }
 
-// eslint-disable-next-line complexity
-function detectGpu() {
-  // Try NVIDIA first — query VRAM
+function getSystemMemoryMB() {
+  try {
+    const memLine = runCapture("free -m | awk '/Mem:/ {print $2}'", { ignoreError: true });
+    if (memLine) return parseInt(memLine.trim(), 10) || 0;
+  } catch {
+    /* ignored */
+  }
+  return 0;
+}
+
+function isUnifiedMemoryGpuName(name) {
+  return UNIFIED_MEMORY_GPU_TAGS.some((tag) => new RegExp(tag, "i").test(name));
+}
+
+function isJetsonUnifiedGpu(names) {
+  return (
+    names.some((name) => /orin|thor|xavier/i.test(name)) &&
+    !names.some((name) => /geforce|rtx|quadro/i.test(name))
+  );
+}
+
+function detectDiscreteNvidiaGpu() {
   try {
     const output = runCapture("nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits", {
       ignoreError: true,
     });
-    if (output) {
-      const lines = output.split("\n").filter((l) => l.trim());
-      const perGpuMB = lines.map((l) => parseInt(l.trim(), 10)).filter((n) => !isNaN(n));
-      if (perGpuMB.length > 0) {
-        const totalMemoryMB = perGpuMB.reduce((a, b) => a + b, 0);
+    if (!output) return null;
+    const lines = output.split("\n").filter((l) => l.trim());
+    const perGpuMB = lines.map((l) => parseInt(l.trim(), 10)).filter((n) => !isNaN(n));
+    if (perGpuMB.length === 0) return null;
+    const totalMemoryMB = perGpuMB.reduce((a, b) => a + b, 0);
+    return {
+      type: "nvidia",
+      count: perGpuMB.length,
+      totalMemoryMB,
+      perGpuMB: perGpuMB[0],
+      nimCapable: canRunNimWithMemory(totalMemoryMB),
+    };
+  } catch {
+    /* ignored */
+  }
+  return null;
+}
+
+function detectUnifiedMemoryNvidiaGpu() {
+  try {
+    const nameOutput = runCapture("nvidia-smi --query-gpu=name --format=csv,noheader,nounits", {
+      ignoreError: true,
+    });
+    const gpuNames = String(nameOutput || "")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const unifiedGpuNames = gpuNames.filter((name) => isUnifiedMemoryGpuName(name));
+    if (unifiedGpuNames.length === 0) return null;
+
+    const totalMemoryMB = getSystemMemoryMB();
+    const count = unifiedGpuNames.length;
+    const perGpuMB = count > 0 ? Math.floor(totalMemoryMB / count) : totalMemoryMB;
+    return {
+      type: "nvidia",
+      name: unifiedGpuNames[0],
+      count,
+      totalMemoryMB,
+      perGpuMB: perGpuMB || totalMemoryMB,
+      nimCapable: canRunNimWithMemory(totalMemoryMB),
+      unifiedMemory: true,
+      spark: unifiedGpuNames.some((name) => /GB10/i.test(name)),
+      jetson: isJetsonUnifiedGpu(unifiedGpuNames),
+    };
+  } catch {
+    /* ignored */
+  }
+  return null;
+}
+
+function detectJetsonDeviceTreeGpu() {
+  try {
+    const dtModel = runCapture("cat /proc/device-tree/model 2>/dev/null | tr -d '\\0'", {
+      ignoreError: true,
+    });
+    if (!dtModel || !/jetson/i.test(dtModel)) return null;
+    const totalMemoryMB = getSystemMemoryMB();
+    return {
+      type: "nvidia",
+      name: dtModel.trim(),
+      count: 1,
+      totalMemoryMB,
+      perGpuMB: totalMemoryMB,
+      nimCapable: false,
+      unifiedMemory: true,
+      jetson: true,
+    };
+  } catch {
+    /* ignored */
+  }
+  return null;
+}
+
+function detectAppleGpu() {
+  if (process.platform !== "darwin") return null;
+
+  try {
+    const spOutput = runCapture("system_profiler SPDisplaysDataType 2>/dev/null", {
+      ignoreError: true,
+    });
+    if (spOutput) {
+      const chipMatch = spOutput.match(/Chipset Model:\s*(.+)/);
+      const vramMatch = spOutput.match(/VRAM.*?:\s*(\d+)\s*(MB|GB)/i);
+      const coresMatch = spOutput.match(/Total Number of Cores:\s*(\d+)/);
+
+      if (chipMatch) {
+        const name = chipMatch[1].trim();
+        let memoryMB = 0;
+
+        if (vramMatch) {
+          memoryMB = parseInt(vramMatch[1], 10);
+          if (vramMatch[2].toUpperCase() === "GB") memoryMB *= 1024;
+        } else {
+          // Apple Silicon shares system RAM — read total memory
+          try {
+            const memBytes = runCapture("sysctl -n hw.memsize", { ignoreError: true });
+            if (memBytes) memoryMB = Math.floor(parseInt(memBytes, 10) / 1024 / 1024);
+          } catch {
+            /* ignored */
+          }
+        }
+
         return {
-          type: "nvidia",
-          count: perGpuMB.length,
-          totalMemoryMB,
-          perGpuMB: perGpuMB[0],
-          nimCapable: canRunNimWithMemory(totalMemoryMB),
+          type: "apple",
+          name,
+          count: 1,
+          cores: coresMatch ? parseInt(coresMatch[1], 10) : null,
+          totalMemoryMB: memoryMB,
+          perGpuMB: memoryMB,
+          nimCapable: false,
         };
       }
     }
   } catch {
     /* ignored */
   }
-
-  // Fallback: unified-memory NVIDIA devices where discrete VRAM is not queryable.
-  try {
-    const nameOutput = runCapture("nvidia-smi --query-gpu=name --format=csv,noheader,nounits", {
-      ignoreError: true,
-    });
-    const gpuNames = nameOutput
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
-    const unifiedGpuNames = gpuNames.filter((name) =>
-      UNIFIED_MEMORY_GPU_TAGS.some((tag) => new RegExp(tag, "i").test(name)),
-    );
-    if (unifiedGpuNames.length > 0) {
-      let totalMemoryMB = 0;
-      try {
-        const memLine = runCapture("free -m | awk '/Mem:/ {print $2}'", { ignoreError: true });
-        if (memLine) totalMemoryMB = parseInt(memLine.trim(), 10) || 0;
-      } catch {
-        /* ignored */
-      }
-      const count = unifiedGpuNames.length;
-      const perGpuMB = count > 0 ? Math.floor(totalMemoryMB / count) : totalMemoryMB;
-      const isSpark = unifiedGpuNames.some((name) => /GB10/i.test(name));
-      const isJetson =
-        unifiedGpuNames.some((name) => /orin|thor|xavier/i.test(name)) &&
-        !unifiedGpuNames.some((name) => /geforce|rtx|quadro/i.test(name));
-      return {
-        type: "nvidia",
-        name: unifiedGpuNames[0],
-        count,
-        totalMemoryMB,
-        perGpuMB: perGpuMB || totalMemoryMB,
-        nimCapable: canRunNimWithMemory(totalMemoryMB),
-        unifiedMemory: true,
-        spark: isSpark,
-        jetson: isJetson,
-      };
-    }
-  } catch {
-    /* ignored */
-  }
-
-  // Jetson fallback: /proc/device-tree/model (for cases where nvidia-smi is absent)
-  try {
-    const dtModel = runCapture("cat /proc/device-tree/model 2>/dev/null | tr -d '\\0'", {
-      ignoreError: true,
-    });
-    if (dtModel && /jetson/i.test(dtModel)) {
-      let totalMemoryMB = 0;
-      try {
-        const memLine = runCapture("free -m | awk '/Mem:/ {print $2}'", { ignoreError: true });
-        if (memLine) totalMemoryMB = parseInt(memLine.trim(), 10) || 0;
-      } catch {
-        /* ignored */
-      }
-      return {
-        type: "nvidia",
-        name: dtModel.trim(),
-        count: 1,
-        totalMemoryMB,
-        perGpuMB: totalMemoryMB,
-        nimCapable: false,
-        unifiedMemory: true,
-        jetson: true,
-      };
-    }
-  } catch {
-    /* ignored */
-  }
-
-  // macOS: detect Apple Silicon or discrete GPU
-  if (process.platform === "darwin") {
-    try {
-      const spOutput = runCapture("system_profiler SPDisplaysDataType 2>/dev/null", {
-        ignoreError: true,
-      });
-      if (spOutput) {
-        const chipMatch = spOutput.match(/Chipset Model:\s*(.+)/);
-        const vramMatch = spOutput.match(/VRAM.*?:\s*(\d+)\s*(MB|GB)/i);
-        const coresMatch = spOutput.match(/Total Number of Cores:\s*(\d+)/);
-
-        if (chipMatch) {
-          const name = chipMatch[1].trim();
-          let memoryMB = 0;
-
-          if (vramMatch) {
-            memoryMB = parseInt(vramMatch[1], 10);
-            if (vramMatch[2].toUpperCase() === "GB") memoryMB *= 1024;
-          } else {
-            // Apple Silicon shares system RAM — read total memory
-            try {
-              const memBytes = runCapture("sysctl -n hw.memsize", { ignoreError: true });
-              if (memBytes) memoryMB = Math.floor(parseInt(memBytes, 10) / 1024 / 1024);
-            } catch {
-              /* ignored */
-            }
-          }
-
-          return {
-            type: "apple",
-            name,
-            count: 1,
-            cores: coresMatch ? parseInt(coresMatch[1], 10) : null,
-            totalMemoryMB: memoryMB,
-            perGpuMB: memoryMB,
-            nimCapable: false,
-          };
-        }
-      }
-    } catch {
-      /* ignored */
-    }
-  }
-
   return null;
+}
+
+function detectGpu() {
+  return (
+    detectDiscreteNvidiaGpu() ||
+    detectUnifiedMemoryNvidiaGpu() ||
+    detectJetsonDeviceTreeGpu() ||
+    detectAppleGpu()
+  );
 }
 
 function pullNimImage(model) {

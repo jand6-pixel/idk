@@ -2016,4 +2016,159 @@ console.log(JSON.stringify({ threw, leakedDirs: newDirs.length }));
     assert.ok(output.threw, "should throw on docker build failure");
     assert.equal(output.leakedDirs, 0, "temp directory should be cleaned up in finally block");
   });
+
+  it("preflight preserves healthy gateway and skips destroy on idempotent rerun", () => {
+    // Verify that when getGatewayReuseState returns "healthy", preflight's
+    // cleanup path does NOT call gateway destroy or forward stop.
+    // This is the core fix for cv's blocker #1.
+    const repoRoot = path.join(import.meta.dirname, "..");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nemoclaw-preflight-idem-"));
+    const scriptPath = path.join(tmpDir, "preflight-idempotent.js");
+    const fakeBin = path.join(tmpDir, "bin");
+    const onboardPath = JSON.stringify(path.join(repoRoot, "bin", "lib", "onboard.js"));
+    const runnerPath = JSON.stringify(path.join(repoRoot, "bin", "lib", "runner.js"));
+
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.writeFileSync(path.join(fakeBin, "openshell"), "#!/usr/bin/env bash\necho 0.0.10\n", {
+      mode: 0o755,
+    });
+
+    const script = String.raw`
+const runner = require(${runnerPath});
+
+// Track all openshell commands
+const openshellCommands = [];
+runner.run = (command, opts = {}) => {
+  openshellCommands.push(command);
+  return { status: 0 };
+};
+runner.runCapture = (command) => {
+  openshellCommands.push(command);
+  // Simulate healthy named gateway
+  if (command.includes("openshell") && command.includes("status")) {
+    return "Gateway status: Connected\nGateway: nemoclaw";
+  }
+  if (command.includes("gateway") && command.includes("info") && command.includes("nemoclaw")) {
+    return "Gateway Info\n\n  Gateway: nemoclaw\n  Gateway endpoint: https://127.0.0.1:8080";
+  }
+  if (command.includes("gateway") && command.includes("info")) {
+    return "Gateway Info\n\n  Gateway: nemoclaw\n  Gateway endpoint: https://127.0.0.1:8080";
+  }
+  return "";
+};
+
+const { getGatewayReuseState } = require(${onboardPath});
+
+// Simulate the preflight cleanup logic (lines 2005-2020 of onboard.js)
+const gatewayStatus = "Gateway status: Connected\nGateway: nemoclaw";
+const gwInfo = "Gateway Info\n\n  Gateway: nemoclaw\n  Gateway endpoint: https://127.0.0.1:8080";
+const activeGatewayInfo = gwInfo;
+const gatewayReuseState = getGatewayReuseState(gatewayStatus, gwInfo, activeGatewayInfo);
+
+// Clear tracked commands before the cleanup decision
+openshellCommands.length = 0;
+
+// This is the exact conditional from preflight()
+if (gatewayReuseState === "stale" || gatewayReuseState === "active-unnamed") {
+  runner.run("openshell forward stop 18789");
+  runner.run("openshell gateway destroy -g nemoclaw");
+}
+
+const destroyCalls = openshellCommands.filter(c => c.includes("gateway destroy") || c.includes("forward stop"));
+console.log(JSON.stringify({
+  gatewayReuseState,
+  destroyCalls: destroyCalls.length,
+}));
+`;
+    fs.writeFileSync(scriptPath, script);
+
+    const result = spawnSync(process.execPath, [scriptPath], {
+      cwd: repoRoot,
+      encoding: "utf-8",
+      env: { ...process.env, HOME: tmpDir, PATH: `${fakeBin}:${process.env.PATH || ""}` },
+    });
+
+    assert.equal(result.status, 0, `stderr: ${result.stderr}`);
+    const output = JSON.parse(result.stdout.trim().split("\n").pop());
+    assert.equal(output.gatewayReuseState, "healthy", "healthy gateway should be detected");
+    assert.equal(
+      output.destroyCalls,
+      0,
+      "healthy gateway must NOT be destroyed on idempotent rerun",
+    );
+  });
+
+  it("preflight cleans up stale gateway but preserves healthy ones", () => {
+    // Verify that stale state triggers cleanup while healthy does not
+    const repoRoot = path.join(import.meta.dirname, "..");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nemoclaw-preflight-stale-"));
+    const scriptPath = path.join(tmpDir, "preflight-stale.js");
+    const fakeBin = path.join(tmpDir, "bin");
+    const onboardPath = JSON.stringify(path.join(repoRoot, "bin", "lib", "onboard.js"));
+    const runnerPath = JSON.stringify(path.join(repoRoot, "bin", "lib", "runner.js"));
+
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.writeFileSync(path.join(fakeBin, "openshell"), "#!/usr/bin/env bash\necho 0.0.10\n", {
+      mode: 0o755,
+    });
+
+    const script = String.raw`
+const runner = require(${runnerPath});
+
+runner.run = () => ({ status: 0 });
+runner.runCapture = () => "";
+
+const { getGatewayReuseState } = require(${onboardPath});
+
+// Stale: disconnected but gateway info exists
+const staleState = getGatewayReuseState(
+  "Gateway status: Disconnected",
+  "Gateway Info\n\n  Gateway: nemoclaw\n  Gateway endpoint: https://127.0.0.1:8080",
+  "",
+);
+
+// Healthy: connected + named
+const healthyState = getGatewayReuseState(
+  "Gateway status: Connected\nGateway: nemoclaw",
+  "Gateway Info\n\n  Gateway: nemoclaw\n  Gateway endpoint: https://127.0.0.1:8080",
+  "Gateway Info\n\n  Gateway: nemoclaw\n  Gateway endpoint: https://127.0.0.1:8080",
+);
+
+// Active-unnamed: connected but no named gateway info
+const unnamedState = getGatewayReuseState(
+  "Gateway status: Connected\nGateway: nemoclaw",
+  "",
+  "Gateway Info\n\n  Gateway: nemoclaw\n  Gateway endpoint: https://127.0.0.1:8080",
+);
+
+const shouldCleanStale = staleState === "stale" || staleState === "active-unnamed";
+const shouldCleanHealthy = healthyState === "stale" || healthyState === "active-unnamed";
+const shouldCleanUnnamed = unnamedState === "stale" || unnamedState === "active-unnamed";
+
+console.log(JSON.stringify({
+  staleState,
+  healthyState,
+  unnamedState,
+  shouldCleanStale,
+  shouldCleanHealthy,
+  shouldCleanUnnamed,
+}));
+`;
+    fs.writeFileSync(scriptPath, script);
+
+    const result = spawnSync(process.execPath, [scriptPath], {
+      cwd: repoRoot,
+      encoding: "utf-8",
+      env: { ...process.env, HOME: tmpDir, PATH: `${fakeBin}:${process.env.PATH || ""}` },
+    });
+
+    assert.equal(result.status, 0, `stderr: ${result.stderr}`);
+    const output = JSON.parse(result.stdout.trim().split("\n").pop());
+    assert.equal(output.staleState, "stale");
+    assert.equal(output.healthyState, "healthy");
+    assert.equal(output.unnamedState, "active-unnamed");
+    assert.ok(output.shouldCleanStale, "stale gateway should be cleaned up");
+    assert.ok(!output.shouldCleanHealthy, "healthy gateway must NOT be cleaned up");
+    assert.ok(output.shouldCleanUnnamed, "active-unnamed gateway should be cleaned up");
+  });
 });

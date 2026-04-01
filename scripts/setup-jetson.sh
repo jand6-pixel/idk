@@ -29,12 +29,27 @@ RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
+MIN_NODE_VERSION="22.16.0"
 
 info() { echo -e "${GREEN}>>>${NC} $1"; }
 warn() { echo -e "${YELLOW}>>>${NC} $1"; }
 fail() {
   echo -e "${RED}>>>${NC} $1"
   exit 1
+}
+
+version_gte() {
+  # Returns 0 (true) if $1 >= $2 — portable, no sort -V (BSD compat)
+  local IFS=.
+  local -a a b
+  read -r -a a <<<"$1"
+  read -r -a b <<<"$2"
+  for i in 0 1 2; do
+    local ai=${a[$i]:-0} bi=${b[$i]:-0}
+    if ((ai > bi)); then return 0; fi
+    if ((ai < bi)); then return 1; fi
+  done
+  return 0
 }
 
 # ── Pre-flight checks ─────────────────────────────────────────────
@@ -77,6 +92,17 @@ REAL_USER="${SUDO_USER:-$(logname 2>/dev/null || echo "")}"
 
 command -v docker >/dev/null || fail "Docker not found. Install docker.io: sudo apt-get install -y docker.io"
 command -v python3 >/dev/null || fail "python3 not found. Install with: sudo apt-get install -y python3-minimal"
+command -v node >/dev/null || fail "Node.js not found. NemoClaw requires Node.js >= ${MIN_NODE_VERSION}. Install Node.js before running 'nemoclaw onboard'."
+
+NODE_VERSION_RAW="$(node --version 2>/dev/null || true)"
+NODE_VERSION="${NODE_VERSION_RAW#v}"
+if ! echo "$NODE_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+  fail "Could not parse Node.js version from '${NODE_VERSION_RAW}'. NemoClaw requires Node.js >= ${MIN_NODE_VERSION}."
+fi
+if ! version_gte "$NODE_VERSION" "$MIN_NODE_VERSION"; then
+  fail "Node.js ${NODE_VERSION_RAW} is too old. NemoClaw requires Node.js >= ${MIN_NODE_VERSION}."
+fi
+info "Node.js ${NODE_VERSION_RAW} OK"
 
 # ── 1. Docker group ───────────────────────────────────────────────
 
