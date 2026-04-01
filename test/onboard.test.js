@@ -242,29 +242,23 @@ describe("onboard helpers", () => {
   });
 
   it("maps ollama-local to direct endpoint with correct base URL", () => {
-    assert.deepEqual(
-      getSandboxInferenceConfig("nemotron-3-nano:4b", "ollama-local"),
-      {
-        providerKey: "inference",
-        primaryModelRef: "inference/nemotron-3-nano:4b",
-        inferenceBaseUrl: "http://host.openshell.internal:11434/v1",
-        inferenceApi: "openai-completions",
-        inferenceCompat: null,
-      }
-    );
+    assert.deepEqual(getSandboxInferenceConfig("nemotron-3-nano:4b", "ollama-local"), {
+      providerKey: "inference",
+      primaryModelRef: "inference/nemotron-3-nano:4b",
+      inferenceBaseUrl: "http://host.openshell.internal:11434/v1",
+      inferenceApi: "openai-completions",
+      inferenceCompat: null,
+    });
   });
 
   it("maps vllm-local to direct endpoint with correct base URL", () => {
-    assert.deepEqual(
-      getSandboxInferenceConfig("meta-llama/llama-3.1-8b", "vllm-local"),
-      {
-        providerKey: "inference",
-        primaryModelRef: "inference/meta-llama/llama-3.1-8b",
-        inferenceBaseUrl: "http://host.openshell.internal:8000/v1",
-        inferenceApi: "openai-completions",
-        inferenceCompat: null,
-      }
-    );
+    assert.deepEqual(getSandboxInferenceConfig("meta-llama/llama-3.1-8b", "vllm-local"), {
+      providerKey: "inference",
+      primaryModelRef: "inference/meta-llama/llama-3.1-8b",
+      inferenceBaseUrl: "http://host.openshell.internal:8000/v1",
+      inferenceApi: "openai-completions",
+      inferenceCompat: null,
+    });
   });
 
   it("pins the gateway image to the installed OpenShell release version", () => {

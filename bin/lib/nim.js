@@ -75,7 +75,8 @@ function detectGpu() {
       const count = unifiedGpuNames.length;
       const perGpuMB = count > 0 ? Math.floor(totalMemoryMB / count) : totalMemoryMB;
       const isSpark = unifiedGpuNames.some((name) => /GB10/i.test(name));
-      const isJetson = unifiedGpuNames.some((name) => /orin|thor/i.test(name)) &&
+      const isJetson =
+        unifiedGpuNames.some((name) => /orin|thor/i.test(name)) &&
         !unifiedGpuNames.some((name) => /geforce|rtx|quadro/i.test(name));
       return {
         type: "nvidia",
@@ -95,10 +96,9 @@ function detectGpu() {
 
   // Jetson fallback: /proc/device-tree/model (for cases where nvidia-smi is absent)
   try {
-    const dtModel = runCapture(
-      "cat /proc/device-tree/model 2>/dev/null | tr -d '\\0'",
-      { ignoreError: true },
-    );
+    const dtModel = runCapture("cat /proc/device-tree/model 2>/dev/null | tr -d '\\0'", {
+      ignoreError: true,
+    });
     if (dtModel && /jetson/i.test(dtModel)) {
       let totalMemoryMB = 0;
       try {

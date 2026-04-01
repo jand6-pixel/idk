@@ -1194,6 +1194,11 @@ const [cmd, ...args] = process.argv.slice(2);
       case "setup-spark":
         await setupSpark();
         break;
+      case "setup-jetson": {
+        const { setupJetson } = require("./lib/local-inference");
+        await setupJetson();
+        break;
+      }
       case "deploy":
         await deploy(args[0]);
         break;
@@ -1285,9 +1290,3 @@ const [cmd, ...args] = process.argv.slice(2);
   console.error(`  Run 'nemoclaw help' for usage.`);
   process.exit(1);
 })();
-    case "setup-jetson": {
-      const { setupJetson } = require("./lib/local-inference");
-      await setupJetson();
-      break;
-    }
-
