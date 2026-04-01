@@ -1169,6 +1169,15 @@ function sandboxLogs(sandboxName, follow) {
   exitWithSpawnResult(result);
 }
 
+function buildSandboxLogsArgs(sandboxName, follow) {
+  const args = ["sandbox", "connect", sandboxName, "--", "tail", "-n", "200"];
+  if (follow) {
+    args.push("-f");
+  }
+  args.push("/tmp/gateway.log");
+  return args;
+}
+
 async function sandboxPolicyAdd(sandboxName, args = []) {
   const dryRun = args.includes("--dry-run");
   const allPresets = policies.listPresets();
