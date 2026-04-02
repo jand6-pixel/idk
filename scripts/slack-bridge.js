@@ -36,7 +36,7 @@
  */
 
 const https = require("https");
-const { execFileSync, spawn } = require("child_process");
+const { execFile, execFileSync, spawn } = require("child_process");
 const fs = require("fs");
 const { resolveOpenshell } = require("../bin/lib/resolve-openshell");
 const { shellQuote, validateName } = require("../bin/lib/runner");
@@ -82,6 +82,7 @@ function slackApi(method, body) {
         hostname: "slack.com",
         path: `/api/${method}`,
         method: "POST",
+        timeout: 30000,
         headers: {
           "Content-Type": "application/json; charset=utf-8",
           "Content-Length": Buffer.byteLength(data),
@@ -104,6 +105,9 @@ function slackApi(method, body) {
         });
       },
     );
+    req.on("timeout", () => {
+      req.destroy(new Error(`Slack API request to ${method} timed out`));
+    });
     req.on("error", reject);
     req.write(data);
     req.end();
@@ -389,28 +393,23 @@ async function handleSlashCommand(payload) {
   }
 
   if (text === "status") {
-    let sandboxStatus = "unknown";
-    try {
-      sandboxStatus = execFileSync(OPENSHELL, ["sandbox", "list"], {
-        encoding: "utf-8", timeout: 5000,
-      }).trim() || "(no sandboxes)";
-    } catch {
-      sandboxStatus = "openshell not reachable";
-    }
-    return {
-      response_type: "ephemeral",
-      text: `*Sandbox Status*\n\`\`\`\n${sandboxStatus}\n\`\`\`\nSessions active: ${sessions.size}`,
-    };
+    // Run sandbox check async to avoid blocking the 3s Socket Mode ACK deadline
+    setImmediate(() => {
+      execFile(OPENSHELL, ["sandbox", "list"], { encoding: "utf-8", timeout: 5000 }, (_err, stdout) => {
+        const sandboxStatus = stdout?.trim() || "openshell not reachable";
+        slackApi("chat.postEphemeral", {
+          channel,
+          user: userId,
+          text: `*Sandbox Status*\n\`\`\`\n${sandboxStatus}\n\`\`\`\nSessions active: ${sessions.size}`,
+        });
+      });
+    });
+    return { response_type: "ephemeral", text: `:hourglass_flowing_sand: Checking sandbox status...` };
   }
 
   if (text === "reset") {
-    let cleared = 0;
-    for (const [id] of sessions) {
-      if (id.startsWith(channel)) {
-        sessions.delete(id);
-        cleared++;
-      }
-    }
+    const ownSessionId = getSessionId(channel, `slash-${userId}`);
+    const cleared = sessions.delete(ownSessionId) ? 1 : 0;
     return { response_type: "ephemeral", text: `Cleared ${cleared} session(s).` };
   }
 

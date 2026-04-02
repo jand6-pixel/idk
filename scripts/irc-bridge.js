@@ -83,6 +83,7 @@ let socket = null;
 let recvBuffer = "";
 
 function connect() {
+  recvBuffer = "";
   const options = { host: IRC_SERVER, port: IRC_PORT };
 
   if (IRC_TLS) {
@@ -142,10 +143,11 @@ function rawImmediate(line) {
 }
 
 function register() {
+  currentNick = IRC_NICK;
   if (IRC_PASSWORD) {
     rawImmediate(`PASS ${IRC_PASSWORD}`);
   }
-  rawImmediate(`NICK ${IRC_NICK}`);
+  rawImmediate(`NICK ${currentNick}`);
   rawImmediate(`USER ${IRC_USER} 0 * :${IRC_REALNAME}`);
 }
 
