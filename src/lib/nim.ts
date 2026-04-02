@@ -108,7 +108,6 @@ export function detectGpu(): GpuDetection | null {
       const count = unifiedGpuNames.length;
       const perGpuMB = count > 0 ? Math.floor(totalMemoryMB / count) : totalMemoryMB;
       const isSpark = unifiedGpuNames.some((name: string) => /GB10/i.test(name));
-      // eslint-disable-next-line complexity
       const isJetson =
         unifiedGpuNames.some((name: string) => /orin|thor|xavier/i.test(name)) &&
         !unifiedGpuNames.some((name: string) => /geforce|rtx|quadro/i.test(name));
