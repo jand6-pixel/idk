@@ -34,6 +34,8 @@ export default [
         setInterval: "readonly",
         clearInterval: "readonly",
         URL: "readonly",
+        WebSocket: "readonly",
+        setImmediate: "readonly",
       },
     },
     rules: {
