@@ -62,6 +62,7 @@ The sandbox image is approximately 2.4 GB compressed. During image push, the Doc
 | macOS (Intel) | Podman | Not supported yet. Depends on OpenShell support for Podman on macOS. |
 | Windows WSL | Docker Desktop (WSL backend) | Supported target path. |
 | DGX Spark | Docker | Refer to the [DGX Spark setup guide](https://github.com/NVIDIA/NemoClaw/blob/main/spark-install.md) for cgroup v2 and Docker configuration. |
+| Jetson (Orin Nano, Orin NX, AGX Orin, Xavier) | Docker | Run `sudo nemoclaw setup-jetson` before onboarding. See [commands reference](../reference/commands.md#nemoclaw-setup-jetson). |
 
 ## Install NemoClaw and Onboard OpenClaw Agent
 
