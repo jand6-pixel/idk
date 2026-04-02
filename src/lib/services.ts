@@ -101,7 +101,7 @@ function removePid(pidDir: string, name: string): void {
 // Service lifecycle
 // ---------------------------------------------------------------------------
 
-const SERVICE_NAMES = ["telegram-bridge", "cloudflared"] as const;
+const SERVICE_NAMES = ["telegram-bridge", "slack-bridge", "irc-bridge", "cloudflared"] as const;
 type ServiceName = (typeof SERVICE_NAMES)[number];
 
 function startService(
@@ -242,6 +242,8 @@ export function stopAll(opts: ServiceOptions = {}): void {
   const pidDir = resolvePidDir(opts);
   ensurePidDir(pidDir);
   stopService(pidDir, "cloudflared");
+  stopService(pidDir, "irc-bridge");
+  stopService(pidDir, "slack-bridge");
   stopService(pidDir, "telegram-bridge");
   info("All services stopped.");
 }
@@ -258,6 +260,16 @@ export async function startAll(opts: ServiceOptions = {}): Promise<void> {
   } else if (!process.env.NVIDIA_API_KEY) {
     warn("NVIDIA_API_KEY not set — Telegram bridge will not start.");
     warn("Set NVIDIA_API_KEY if you want Telegram requests to reach inference.");
+  }
+
+  if (!process.env.SLACK_BOT_TOKEN || !process.env.SLACK_APP_TOKEN) {
+    warn("SLACK_BOT_TOKEN/SLACK_APP_TOKEN not set — Slack bridge will not start.");
+    warn("Create a Slack app at https://api.slack.com/apps with Socket Mode enabled.");
+  }
+
+  if (!process.env.IRC_SERVER) {
+    warn("IRC_SERVER not set — IRC bridge will not start.");
+    warn("Set IRC_SERVER, IRC_NICK, and IRC_CHANNELS to enable.");
   }
 
   // Warn if no sandbox is ready
@@ -298,6 +310,32 @@ export async function startAll(opts: ServiceOptions = {}): Promise<void> {
       "telegram-bridge",
       "node",
       [join(repoDir, "scripts", "telegram-bridge.js")],
+      { SANDBOX_NAME: sandboxName },
+    );
+  }
+
+  // Slack bridge (only if both bot token and app token are set)
+  if (process.env.SLACK_BOT_TOKEN && process.env.SLACK_APP_TOKEN && process.env.NVIDIA_API_KEY) {
+    const sandboxName =
+      opts.sandboxName ?? process.env.NEMOCLAW_SANDBOX ?? process.env.SANDBOX_NAME ?? "default";
+    startService(
+      pidDir,
+      "slack-bridge",
+      "node",
+      [join(repoDir, "scripts", "slack-bridge.js")],
+      { SANDBOX_NAME: sandboxName },
+    );
+  }
+
+  // IRC bridge (only if server is configured)
+  if (process.env.IRC_SERVER && process.env.NVIDIA_API_KEY) {
+    const sandboxName =
+      opts.sandboxName ?? process.env.NEMOCLAW_SANDBOX ?? process.env.SANDBOX_NAME ?? "default";
+    startService(
+      pidDir,
+      "irc-bridge",
+      "node",
+      [join(repoDir, "scripts", "irc-bridge.js")],
       { SANDBOX_NAME: sandboxName },
     );
   }
@@ -357,6 +395,18 @@ export async function startAll(opts: ServiceOptions = {}): Promise<void> {
     console.log("  │  Telegram:    bridge running                        │");
   } else {
     console.log("  │  Telegram:    not started (no token)                │");
+  }
+
+  if (isRunning(pidDir, "slack-bridge")) {
+    console.log("  │  Slack:       bridge running                        │");
+  } else {
+    console.log("  │  Slack:       not started (no token)                │");
+  }
+
+  if (isRunning(pidDir, "irc-bridge")) {
+    console.log("  │  IRC:         bridge running                        │");
+  } else {
+    console.log("  │  IRC:         not started (no server)               │");
   }
 
   console.log("  │                                                     │");
