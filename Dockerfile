@@ -77,8 +77,9 @@ WORKDIR /sandbox
 USER sandbox
 
 # Write the COMPLETE openclaw.json including gateway config and auth token.
-# The gateway process may update this file at runtime for legitimate config
-# changes (e.g., exec approvals). The Landlock policy + root-owned directory
+# This file is locked to root:root 444 after build — the gateway cannot modify
+# it at runtime. Writable runtime state (e.g., exec approvals) is stored in
+# .openclaw-data/ via symlinks. The Landlock policy + root-owned directory
 # provide the primary security boundary against agent tampering.
 # Build args (NEMOCLAW_MODEL, CHAT_UI_URL) customize per deployment.
 # Auth token is generated per build so each image has a unique token.
