@@ -280,33 +280,40 @@ function runAgentInSandbox(message, sessionId) {
   });
 }
 
-// ── Event handlers ────────────────────────────────────────────────
+// ── Access control helper ─────────────────────────────────────────
 
-async function handleMessage(event) {
-  if (event.bot_id || event.user === botUserId) return;
-  if (event.subtype && event.subtype !== "file_share") return;
+function shouldProcessMessage(event) {
+  if (event.bot_id || event.user === botUserId) return false;
+  if (event.subtype && event.subtype !== "file_share") return false;
 
   const isDM = event.channel_type === "im";
   const isMention = (event.text || "").includes(`<@${botUserId}>`);
 
-  // DM policy
   if (isDM) {
-    if (DM_POLICY === "disabled") return;
+    if (DM_POLICY === "disabled") return false;
     if (DM_POLICY === "allowlist" && !isChatAllowed(ALLOWED_USERS, event.user)) {
-      await postPlainMessage(event.channel,
-        "Sorry, I'm not configured to chat with you directly. Ask an admin to add you.", event.ts);
-      return;
+      return "dm_blocked";
     }
   }
 
-  // Channel mention gating
-  if (!isDM && MENTION_ONLY && !isMention) return;
+  if (!isDM && MENTION_ONLY && !isMention) return false;
+  if (!isDM && !isChatAllowed(ALLOWED_CHANNELS, event.channel)) return false;
+  if (!isChatAllowed(ALLOWED_USERS, event.user)) return "user_blocked";
 
-  // Channel allowlist
-  if (!isDM && !isChatAllowed(ALLOWED_CHANNELS, event.channel)) return;
+  return true;
+}
 
-  // User allowlist
-  if (!isChatAllowed(ALLOWED_USERS, event.user)) {
+// ── Event handlers ────────────────────────────────────────────────
+
+async function handleMessage(event) {
+  const check = shouldProcessMessage(event);
+  if (check === false) return;
+  if (check === "dm_blocked") {
+    await postPlainMessage(event.channel,
+      "Sorry, I'm not configured to chat with you directly. Ask an admin to add you.", event.ts);
+    return;
+  }
+  if (check === "user_blocked") {
     console.log(`[slack] Blocked message from unauthorized user ${event.user}`);
     return;
   }
@@ -413,7 +420,7 @@ async function handleSlashCommand(payload) {
   const userName = await resolveUser(userId);
   session.messages.push({ role: "user", content: text, user: userName });
 
-  setImmediate(async () => {
+  process.nextTick(async () => {
     const thinkRes = await slackApi("chat.postMessage", {
       channel,
       text: `:hourglass_flowing_sand: _Processing..._`,

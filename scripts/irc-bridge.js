@@ -110,6 +110,10 @@ function connect() {
 
   socket.on("close", () => {
     console.log("[irc] Connection closed, reconnecting in 10s...");
+    if (sendInterval) {
+      clearInterval(sendInterval);
+      sendInterval = null;
+    }
     setTimeout(connect, 10000);
   });
 
@@ -355,10 +359,6 @@ async function handlePrivmsg(parsed) {
   // DM policy
   if (!isChannel) {
     if (DM_POLICY === "disabled") return;
-    if (DM_POLICY === "allowlist" && !isAllowed(nick)) {
-      sendMessage(nick, "I'm not configured to accept DMs from you.");
-      return;
-    }
   }
 
   // Mention gating in channels
