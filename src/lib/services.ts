@@ -265,11 +265,15 @@ export async function startAll(opts: ServiceOptions = {}): Promise<void> {
   if (!process.env.SLACK_BOT_TOKEN || !process.env.SLACK_APP_TOKEN) {
     warn("SLACK_BOT_TOKEN/SLACK_APP_TOKEN not set — Slack bridge will not start.");
     warn("Create a Slack app at https://api.slack.com/apps with Socket Mode enabled.");
+  } else if (!process.env.NVIDIA_API_KEY) {
+    warn("NVIDIA_API_KEY not set — Slack bridge will not start.");
   }
 
   if (!process.env.IRC_SERVER) {
     warn("IRC_SERVER not set — IRC bridge will not start.");
     warn("Set IRC_SERVER, IRC_NICK, and IRC_CHANNELS to enable.");
+  } else if (!process.env.NVIDIA_API_KEY) {
+    warn("NVIDIA_API_KEY not set — IRC bridge will not start.");
   }
 
   // Warn if no sandbox is ready
@@ -301,10 +305,11 @@ export async function startAll(opts: ServiceOptions = {}): Promise<void> {
     }
   }
 
+  const sandboxName =
+    opts.sandboxName ?? process.env.NEMOCLAW_SANDBOX ?? process.env.SANDBOX_NAME ?? "default";
+
   // Telegram bridge (only if both token and API key are set)
   if (process.env.TELEGRAM_BOT_TOKEN && process.env.NVIDIA_API_KEY) {
-    const sandboxName =
-      opts.sandboxName ?? process.env.NEMOCLAW_SANDBOX ?? process.env.SANDBOX_NAME ?? "default";
     startService(
       pidDir,
       "telegram-bridge",
@@ -316,8 +321,6 @@ export async function startAll(opts: ServiceOptions = {}): Promise<void> {
 
   // Slack bridge (only if both bot token and app token are set)
   if (process.env.SLACK_BOT_TOKEN && process.env.SLACK_APP_TOKEN && process.env.NVIDIA_API_KEY) {
-    const sandboxName =
-      opts.sandboxName ?? process.env.NEMOCLAW_SANDBOX ?? process.env.SANDBOX_NAME ?? "default";
     startService(
       pidDir,
       "slack-bridge",
@@ -329,8 +332,6 @@ export async function startAll(opts: ServiceOptions = {}): Promise<void> {
 
   // IRC bridge (only if server is configured)
   if (process.env.IRC_SERVER && process.env.NVIDIA_API_KEY) {
-    const sandboxName =
-      opts.sandboxName ?? process.env.NEMOCLAW_SANDBOX ?? process.env.SANDBOX_NAME ?? "default";
     startService(
       pidDir,
       "irc-bridge",
