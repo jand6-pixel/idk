@@ -323,11 +323,11 @@ const COMMANDS = {
     sendMessage(target, `${nick}: Commands: !help, !status, !reset, !sessions. Or just talk to me.`);
   },
   status: (nick, target) => {
-    let sandboxStatus = "unknown";
+    let sandboxStatus;
     try {
       sandboxStatus = execFileSync(OPENSHELL, ["sandbox", "list"], {
         encoding: "utf-8", timeout: 5000,
-      }).trim();
+      }).trim() || "unknown";
     } catch {
       sandboxStatus = "openshell not reachable";
     }

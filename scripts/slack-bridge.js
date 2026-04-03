@@ -538,7 +538,7 @@ function connectWebSocket(url) {
   });
 
   ws.addEventListener("error", (err) => {
-    console.error("[slack] WebSocket error:", err.message || err);
+    console.error("[slack] WebSocket error:", /** @type {any} */ (err).message || err);
   });
 }
 
