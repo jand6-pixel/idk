@@ -28,6 +28,7 @@
  *   SANDBOX_NAME        — Sandbox name (default: nemoclaw)
  */
 
+const crypto = require("crypto");
 const net = require("net");
 const tls = require("tls");
 const { execFileSync, spawn } = require("child_process");
@@ -221,10 +222,15 @@ function isMentioned(text) {
   );
 }
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function stripMention(text) {
+  const escapedNick = escapeRegExp(currentNick);
   const patterns = [
-    new RegExp(`^${currentNick}[,:;]?\\s*`, "i"),
-    new RegExp(`@?${currentNick}\\s*`, "gi"),
+    new RegExp(`^${escapedNick}[,:;]?\\s*`, "i"),
+    new RegExp(`@?${escapedNick}\\s*`, "gi"),
   ];
   let result = text;
   for (const pat of patterns) {
@@ -235,14 +241,21 @@ function stripMention(text) {
 
 // ── Session management ────────────────────────────────────────────
 
-function getSessionId(nick, target) {
-  return `${nick}:${target}`.replace(/[^a-zA-Z0-9-]/g, "-");
+function getSessionKey(nick, target) {
+  return `${nick}:${target}`;
 }
 
-function touchSession(sessionId) {
-  const session = sessions.get(sessionId) || { messages: [], lastActive: 0 };
+function touchSession(sessionKey) {
+  let session = sessions.get(sessionKey);
+  if (!session) {
+    session = {
+      messages: [],
+      lastActive: 0,
+      remoteId: crypto.randomUUID(),
+    };
+  }
   session.lastActive = Date.now();
-  sessions.set(sessionId, session);
+  sessions.set(sessionKey, session);
   return session;
 }
 
@@ -334,8 +347,8 @@ const COMMANDS = {
     sendMessage(target, `${nick}: Sandbox: ${sandboxStatus} | Sessions: ${sessions.size}`);
   },
   reset: (nick, target) => {
-    const sessionId = getSessionId(nick, target);
-    sessions.delete(sessionId);
+    const key = getSessionKey(nick, target);
+    sessions.delete(key);
     sendMessage(target, `${nick}: Session cleared.`);
   },
   sessions: (nick, target) => {
@@ -379,24 +392,24 @@ async function handlePrivmsg(parsed) {
   const message = stripped || text;
   if (!message) return;
 
-  const sessionId = getSessionId(nick, replyTo);
+  const sessionKey = getSessionKey(nick, replyTo);
 
   // Deduplicate concurrent requests
-  if (activeRequests.has(sessionId)) {
+  if (activeRequests.has(sessionKey)) {
     sendMessage(replyTo, `${nick}: Still processing your previous message...`);
     return;
   }
 
   console.log(`[${replyTo}] ${nick}: ${message.slice(0, 120)}`);
 
-  const session = touchSession(sessionId);
+  const session = touchSession(sessionKey);
   session.messages.push({ role: "user", content: message });
 
-  activeRequests.add(sessionId);
+  activeRequests.add(sessionKey);
   sendMessage(replyTo, `${nick}: Processing...`);
 
   try {
-    const response = await runAgentInSandbox(message, sessionId);
+    const response = await runAgentInSandbox(message, session.remoteId);
     console.log(`[${replyTo}] agent: ${response.slice(0, 120)}...`);
 
     session.messages.push({ role: "assistant", content: response });
@@ -409,7 +422,7 @@ async function handlePrivmsg(parsed) {
   } catch (err) {
     sendMessage(replyTo, `${nick}: Error: ${err.message}`);
   } finally {
-    activeRequests.delete(sessionId);
+    activeRequests.delete(sessionKey);
   }
 }
 
@@ -457,7 +470,9 @@ function handleLine(line) {
       break;
 
     case "PRIVMSG":
-      handlePrivmsg(parsed);
+      void handlePrivmsg(parsed).catch((err) => {
+        console.error("[irc] PRIVMSG handler failed:", err);
+      });
       break;
 
     case "NOTICE":

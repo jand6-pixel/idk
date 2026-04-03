@@ -262,17 +262,23 @@ export async function startAll(opts: ServiceOptions = {}): Promise<void> {
     warn("Set NVIDIA_API_KEY if you want Telegram requests to reach inference.");
   }
 
+  let slackSkipReason = "";
   if (!process.env.SLACK_BOT_TOKEN || !process.env.SLACK_APP_TOKEN) {
+    slackSkipReason = "missing tokens";
     warn("SLACK_BOT_TOKEN/SLACK_APP_TOKEN not set — Slack bridge will not start.");
     warn("Create a Slack app at https://api.slack.com/apps with Socket Mode enabled.");
   } else if (!process.env.NVIDIA_API_KEY) {
+    slackSkipReason = "missing NVIDIA_API_KEY";
     warn("NVIDIA_API_KEY not set — Slack bridge will not start.");
   }
 
+  let ircSkipReason = "";
   if (!process.env.IRC_SERVER) {
+    ircSkipReason = "missing IRC_SERVER";
     warn("IRC_SERVER not set — IRC bridge will not start.");
     warn("Set IRC_SERVER, IRC_NICK, and IRC_CHANNELS to enable.");
   } else if (!process.env.NVIDIA_API_KEY) {
+    ircSkipReason = "missing NVIDIA_API_KEY";
     warn("NVIDIA_API_KEY not set — IRC bridge will not start.");
   }
 
@@ -401,13 +407,15 @@ export async function startAll(opts: ServiceOptions = {}): Promise<void> {
   if (isRunning(pidDir, "slack-bridge")) {
     console.log("  │  Slack:       bridge running                        │");
   } else {
-    console.log("  │  Slack:       not started (no token)                │");
+    const reason = slackSkipReason || "not running";
+    console.log(`  │  Slack:       ${reason.padEnd(39)}│`);
   }
 
   if (isRunning(pidDir, "irc-bridge")) {
     console.log("  │  IRC:         bridge running                        │");
   } else {
-    console.log("  │  IRC:         not started (no server)               │");
+    const reason = ircSkipReason || "not running";
+    console.log(`  │  IRC:         ${reason.padEnd(39)}│`);
   }
 
   console.log("  │                                                     │");
