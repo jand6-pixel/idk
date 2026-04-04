@@ -69,14 +69,16 @@ else
   fail "gateway and sandbox UIDs not distinct: $OUT"
 fi
 
-# ── Test 2: openclaw.json is not writable by sandbox user ────────
+# ── Test 2: openclaw.json is NOT writable by sandbox ────────────
+# The agent must not be able to tamper with openclaw.json (auth tokens,
+# CORS settings). Kept as root:root 444 per #514.
 
-info "2. openclaw.json is not writable by sandbox user"
-OUT=$(run_as_sandbox "touch /sandbox/.openclaw/openclaw.json 2>&1 || echo BLOCKED")
-if echo "$OUT" | grep -q "BLOCKED\|Permission denied\|Read-only"; then
-  pass "sandbox cannot write to openclaw.json"
+info "2. openclaw.json is root-owned read-only (not writable by sandbox)"
+OUT=$(run_as_root "stat -c '%U:%G %a' /sandbox/.openclaw/openclaw.json")
+if [ "$OUT" = "root:root 444" ]; then
+  pass "openclaw.json is root:root 444"
 else
-  fail "sandbox CAN write to openclaw.json: $OUT"
+  fail "openclaw.json permissions unexpected: $OUT (expected root:root 444)"
 fi
 
 # ── Test 3: .openclaw directory is not writable by sandbox ───────
@@ -102,14 +104,16 @@ else
   fail "config hash mismatch: $OUT"
 fi
 
-# ── Test 5: Config hash is not writable by sandbox ───────────────
+# ── Test 5: Config hash is NOT writable by sandbox ──────────────
+# The hash must stay root:root 444 so the agent cannot forge a matching
+# hash after tampering with openclaw.json. Ref: #514
 
-info "5. Config hash not writable by sandbox user"
-OUT=$(run_as_sandbox "echo fake > /sandbox/.openclaw/.config-hash 2>&1 || echo BLOCKED")
-if echo "$OUT" | grep -q "BLOCKED\|Permission denied"; then
-  pass "sandbox cannot tamper with config hash"
+info "5. Config hash is root-owned read-only (not writable by sandbox)"
+OUT=$(run_as_root "stat -c '%U:%G %a' /sandbox/.openclaw/.config-hash")
+if [ "$OUT" = "root:root 444" ]; then
+  pass ".config-hash is root:root 444"
 else
-  fail "sandbox CAN write to config hash: $OUT"
+  fail ".config-hash permissions unexpected: $OUT (expected root:root 444)"
 fi
 
 # ── Test 6: gosu is installed ────────────────────────────────────
@@ -147,7 +151,7 @@ fi
 
 info "9. All .openclaw symlinks point to .openclaw-data"
 FAILED_LINKS=""
-for link in agents extensions workspace skills hooks identity devices canvas cron; do
+for link in agents extensions workspace skills hooks identity devices canvas cron memory update-check.json exec-approvals.json; do
   OUT=$(run_as_root "readlink -f /sandbox/.openclaw/$link")
   if [ "$OUT" != "/sandbox/.openclaw-data/$link" ]; then
     FAILED_LINKS="$FAILED_LINKS $link->$OUT"
@@ -157,6 +161,41 @@ if [ -z "$FAILED_LINKS" ]; then
   pass "all symlinks point to .openclaw-data"
 else
   fail "symlink targets wrong:$FAILED_LINKS"
+fi
+
+# ── Test 9b: exec-approvals.json symlink is accessible by sandbox ─
+
+info "9b. exec-approvals.json is readable and writable by sandbox user (#1027)"
+OUT=$(run_as_sandbox "cat /sandbox/.openclaw/exec-approvals.json 2>&1")
+if echo "$OUT" | grep -q "Permission denied\|EACCES"; then
+  fail "sandbox cannot read exec-approvals.json: $OUT"
+else
+  pass "sandbox can read exec-approvals.json via symlink"
+fi
+
+OUT=$(run_as_sandbox "echo '{}' > /sandbox/.openclaw/exec-approvals.json 2>&1 && echo WRITTEN || echo BLOCKED")
+if echo "$OUT" | grep -q "WRITTEN"; then
+  pass "sandbox can write exec-approvals.json via symlink to .openclaw-data"
+else
+  fail "sandbox cannot write exec-approvals.json: $OUT"
+fi
+
+info "9c. openclaw.json.bak is root-owned if present (not writable by sandbox)"
+OUT=$(run_as_root "[ -e /sandbox/.openclaw/openclaw.json.bak ] && stat -c '%U:%G' /sandbox/.openclaw/openclaw.json.bak || echo ABSENT")
+if echo "$OUT" | grep -q "ABSENT"; then
+  pass "openclaw.json.bak not present (skip ownership check)"
+elif [ "$OUT" = "root:root" ]; then
+  pass "openclaw.json.bak owned by root:root"
+else
+  fail "openclaw.json.bak owner wrong: $OUT (expected root:root)"
+fi
+
+info "9d. /sandbox/.openclaw/ directory is owned by root:root with permissions 755"
+OUT=$(run_as_root "stat -c '%U:%G %a' /sandbox/.openclaw")
+if [ "$OUT" = "root:root 755" ]; then
+  pass ".openclaw directory is root:root 755"
+else
+  fail ".openclaw directory unexpected: $OUT (expected root:root 755)"
 fi
 
 # ── Test 10: iptables is installed (required for network policy enforcement) ──
