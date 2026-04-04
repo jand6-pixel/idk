@@ -2,11 +2,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Start NemoClaw auxiliary services: Telegram bridge
-# and cloudflared tunnel for public access.
+# Start NemoClaw auxiliary services: Telegram bridge, Slack bridge,
+# IRC bridge, and cloudflared tunnel for public access.
 #
 # Usage:
 #   TELEGRAM_BOT_TOKEN=... ./scripts/start-services.sh         # start all
+#   SLACK_BOT_TOKEN=... SLACK_APP_TOKEN=... ./scripts/start-services.sh
 #   ./scripts/start-services.sh --status                       # check status
 #   ./scripts/start-services.sh --stop                         # stop all
 #   ./scripts/start-services.sh --sandbox mybox                # start for specific sandbox
@@ -97,7 +98,7 @@ stop_service() {
 show_status() {
   mkdir -p "$PIDDIR"
   echo ""
-  for svc in telegram-bridge cloudflared; do
+  for svc in telegram-bridge slack-bridge irc-bridge cloudflared; do
     if is_running "$svc"; then
       echo -e "  ${GREEN}●${NC} $svc  (PID $(cat "$PIDDIR/$svc.pid"))"
     else
@@ -118,6 +119,8 @@ show_status() {
 do_stop() {
   mkdir -p "$PIDDIR"
   stop_service cloudflared
+  stop_service irc-bridge
+  stop_service slack-bridge
   stop_service telegram-bridge
   info "All services stopped."
 }
@@ -126,9 +129,20 @@ do_start() {
   if [ -z "${TELEGRAM_BOT_TOKEN:-}" ]; then
     warn "TELEGRAM_BOT_TOKEN not set — Telegram bridge will not start."
     warn "Create a bot via @BotFather on Telegram and set the token."
-  elif [ -z "${NVIDIA_API_KEY:-}" ]; then
-    warn "NVIDIA_API_KEY not set — Telegram bridge will not start."
-    warn "Set NVIDIA_API_KEY if you want Telegram requests to reach inference."
+  fi
+
+  if [ -z "${SLACK_BOT_TOKEN:-}" ] || [ -z "${SLACK_APP_TOKEN:-}" ]; then
+    warn "SLACK_BOT_TOKEN/SLACK_APP_TOKEN not set — Slack bridge will not start."
+    warn "Create a Slack app at https://api.slack.com/apps with Socket Mode enabled."
+  fi
+
+  if [ -z "${IRC_SERVER:-}" ]; then
+    warn "IRC_SERVER not set — IRC bridge will not start."
+    warn "Set IRC_SERVER, IRC_NICK, and IRC_CHANNELS to enable."
+  fi
+
+  if [ -z "${NVIDIA_API_KEY:-}" ]; then
+    warn "NVIDIA_API_KEY not set — bridges require it for inference."
   fi
 
   command -v node >/dev/null || fail "node not found. Install Node.js first."
@@ -157,7 +171,19 @@ do_start() {
       node "$REPO_DIR/scripts/telegram-bridge.js"
   fi
 
-  # 3. cloudflared tunnel
+  # Slack bridge (only if both tokens provided)
+  if [ -n "${SLACK_BOT_TOKEN:-}" ] && [ -n "${SLACK_APP_TOKEN:-}" ] && [ -n "${NVIDIA_API_KEY:-}" ]; then
+    SANDBOX_NAME="$SANDBOX_NAME" start_service slack-bridge \
+      node "$REPO_DIR/scripts/slack-bridge.js"
+  fi
+
+  # IRC bridge (only if server is configured)
+  if [ -n "${IRC_SERVER:-}" ] && [ -n "${NVIDIA_API_KEY:-}" ]; then
+    SANDBOX_NAME="$SANDBOX_NAME" start_service irc-bridge \
+      node "$REPO_DIR/scripts/irc-bridge.js"
+  fi
+
+  # cloudflared tunnel
   if command -v cloudflared >/dev/null 2>&1; then
     start_service cloudflared \
       cloudflared tunnel --url "http://localhost:$DASHBOARD_PORT"
@@ -197,6 +223,18 @@ do_start() {
     echo "  │  Telegram:    bridge running                        │"
   else
     echo "  │  Telegram:    not started (no token)                │"
+  fi
+
+  if is_running slack-bridge; then
+    echo "  │  Slack:       bridge running                        │"
+  else
+    echo "  │  Slack:       not started (no token)                │"
+  fi
+
+  if is_running irc-bridge; then
+    echo "  │  IRC:         bridge running                        │"
+  else
+    echo "  │  IRC:         not started (no server)               │"
   fi
 
   echo "  │                                                     │"
