@@ -763,10 +763,11 @@ function pruneStaleSandboxEntry(sandboxName) {
 }
 
 function buildSandboxConfigSyncScript(selectionConfig) {
-  // openclaw.json is immutable (root:root 444, Landlock read-only) — never
-  // write to it at runtime.  Model routing is handled by the host-side
-  // gateway (`openshell inference set` in Step 5), not from inside the
-  // sandbox.  We only write the NemoClaw selection config (~/.nemoclaw/).
+  // The live OpenClaw config now remains writable after onboarding so users
+  // can update dashboard, channel, and gateway settings from inside the
+  // sandbox. Model routing is still handled by the host-side gateway
+  // (`openshell inference set` in Step 5), so this sync script only writes
+  // NemoClaw's own selection config (~/.nemoclaw/).
   return `
 set -euo pipefail
 mkdir -p ~/.nemoclaw
