@@ -96,9 +96,9 @@ selectFromList(items, options)
 
 describe("policies", () => {
   describe("listPresets", () => {
-    it("returns all 11 presets", () => {
+    it("returns all 13 presets", () => {
       const presets = policies.listPresets();
-      expect(presets.length).toBe(11);
+      expect(presets.length).toBe(13);
     });
 
     it("each preset has name and description", () => {
@@ -117,6 +117,7 @@ describe("policies", () => {
         "brave",
         "brew",
         "discord",
+        "gemini",
         "github",
         "huggingface",
         "jira",
@@ -124,6 +125,7 @@ describe("policies", () => {
         "outlook",
         "pypi",
         "slack",
+        "tavily",
         "telegram",
       ];
       expect(names).toEqual(expected);
@@ -169,6 +171,15 @@ describe("policies", () => {
       const content = policies.loadPreset("telegram");
       const hosts = policies.getPresetEndpoints(content);
       expect(hosts).toEqual(["api.telegram.org"]);
+    });
+
+    it("extracts hosts from the new web search presets", () => {
+      expect(policies.getPresetEndpoints(policies.loadPreset("gemini"))).toEqual([
+        "generativelanguage.googleapis.com",
+      ]);
+      expect(policies.getPresetEndpoints(policies.loadPreset("tavily"))).toEqual([
+        "api.tavily.com",
+      ]);
     });
 
     it("every preset has at least one endpoint", () => {
