@@ -35,6 +35,31 @@ describe("nemoclaw-start non-root fallback", () => {
     expect(calls.length).toBeGreaterThanOrEqual(3); // definition + 2 call sites
   });
 
+  it("validates the full .openclaw wrapper layout, not just openclaw.json", () => {
+    const src = fs.readFileSync(START_SCRIPT, "utf-8");
+
+    expect(src).toMatch(/OPENCLAW_WRAPPER_ENTRIES=\(/);
+    for (const entry of [
+      "openclaw.json",
+      "agents",
+      "extensions",
+      "workspace",
+      "skills",
+      "hooks",
+      "identity",
+      "devices",
+      "canvas",
+      "cron",
+      "memory",
+      "update-check.json",
+    ]) {
+      expect(src).toContain(entry);
+    }
+    expect(src).toMatch(/for name in "\$\{OPENCLAW_WRAPPER_ENTRIES\[@\]\}"; do/);
+    expect(src).toContain("OpenClaw config wrapper entry is not a symlink");
+    expect(src).toContain("OpenClaw config wrapper target mismatch");
+  });
+
   it("sends startup diagnostics to stderr so they do not leak into bridge output (#1064)", () => {
     const src = fs.readFileSync(START_SCRIPT, "utf-8");
 

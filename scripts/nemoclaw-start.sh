@@ -182,6 +182,20 @@ _SANDBOX_HOME="/sandbox"          # Home dir for the sandbox user (useradd -d /s
 OPENCLAW_STATE_DIR="${OPENCLAW_STATE_DIR:-/sandbox/.openclaw}"
 OPENCLAW_CONFIG_PATH="${OPENCLAW_CONFIG_PATH:-/sandbox/.openclaw-data/config/openclaw.json}"
 OPENCLAW_CONFIG_SYMLINK="${OPENCLAW_STATE_DIR}/openclaw.json"
+OPENCLAW_WRAPPER_ENTRIES=(
+  openclaw.json
+  agents
+  extensions
+  workspace
+  skills
+  hooks
+  identity
+  devices
+  canvas
+  cron
+  memory
+  update-check.json
+)
 export OPENCLAW_STATE_DIR OPENCLAW_CONFIG_PATH
 
 # ── OpenClaw layout verification ────────────────────────────────
@@ -189,22 +203,58 @@ export OPENCLAW_STATE_DIR OPENCLAW_CONFIG_PATH
 # config file is writable and lives outside the wrapper at
 # ${OPENCLAW_CONFIG_PATH}.
 
+verify_wrapper_symlink() {
+  local name="$1"
+  local expected="$2"
+  local entry="${OPENCLAW_STATE_DIR}/${name}"
+  local target
+
+  if [ ! -L "$entry" ]; then
+    echo "[SECURITY] OpenClaw config wrapper entry is not a symlink: ${entry}" >&2
+    return 1
+  fi
+  target="$(readlink -f "$entry" 2>/dev/null || true)"
+  if [ "$target" != "$expected" ]; then
+    echo "[SECURITY] OpenClaw config wrapper target mismatch: ${entry} -> ${target} (expected ${expected})" >&2
+    return 1
+  fi
+}
+
 verify_config_layout() {
-  local config_dir target
+  local config_dir openclaw_data_dir name expected entry target
+  if [ ! -d "$OPENCLAW_STATE_DIR" ]; then
+    echo "[SECURITY] OpenClaw config wrapper directory missing: ${OPENCLAW_STATE_DIR}" >&2
+    return 1
+  fi
   config_dir="$(dirname "$OPENCLAW_CONFIG_PATH")"
+  openclaw_data_dir="$(dirname "$config_dir")"
   if [ ! -d "$config_dir" ]; then
     echo "[SECURITY] OpenClaw config directory missing: ${config_dir}" >&2
     return 1
   fi
-  if [ ! -L "$OPENCLAW_CONFIG_SYMLINK" ]; then
-    echo "[SECURITY] OpenClaw config wrapper is not a symlink: ${OPENCLAW_CONFIG_SYMLINK}" >&2
-    return 1
-  fi
-  target="$(readlink -f "$OPENCLAW_CONFIG_SYMLINK" 2>/dev/null || true)"
-  if [ "$target" != "$OPENCLAW_CONFIG_PATH" ]; then
-    echo "[SECURITY] OpenClaw config symlink target mismatch: ${target} (expected ${OPENCLAW_CONFIG_PATH})" >&2
-    return 1
-  fi
+
+  for name in "${OPENCLAW_WRAPPER_ENTRIES[@]}"; do
+    case "$name" in
+      openclaw.json) expected="$OPENCLAW_CONFIG_PATH" ;;
+      *) expected="${openclaw_data_dir}/${name}" ;;
+    esac
+    verify_wrapper_symlink "$name" "$expected" || return 1
+  done
+
+  for entry in "${OPENCLAW_STATE_DIR}"/*; do
+    [ -L "$entry" ] || continue
+    name="$(basename "$entry")"
+    case " ${OPENCLAW_WRAPPER_ENTRIES[*]} " in
+      *" ${name} "*) continue ;;
+    esac
+    target="$(readlink -f "$entry" 2>/dev/null || true)"
+    expected="${openclaw_data_dir}/${name}"
+    if [ "$target" != "$expected" ]; then
+      echo "[SECURITY] OpenClaw config wrapper target mismatch: ${entry} -> ${target} (expected ${expected})" >&2
+      return 1
+    fi
+  done
+
   if [ ! -f "$OPENCLAW_CONFIG_PATH" ]; then
     echo "[SECURITY] OpenClaw config file missing: ${OPENCLAW_CONFIG_PATH}" >&2
     return 1
@@ -944,10 +994,6 @@ chmod 600 /tmp/gateway.log
 touch /tmp/auto-pair.log
 chown sandbox:sandbox /tmp/auto-pair.log
 chmod 600 /tmp/auto-pair.log
-
-# Verify ALL symlinks in .openclaw point to expected .openclaw-data targets.
-# Dynamic scan so future OpenClaw symlinks are covered automatically.
-validate_openclaw_symlinks
 
 # Lock .openclaw directory after symlink validation: set the immutable flag
 # so symlinks cannot be swapped at runtime even if DAC or Landlock are
