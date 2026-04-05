@@ -807,6 +807,10 @@ function normalizeWebSearchConfigValue(config) {
   return webSearch.normalizeWebSearchConfig(config);
 }
 
+function normalizePersistedWebSearchConfigValue(config) {
+  return webSearch.normalizePersistedWebSearchConfig(config);
+}
+
 function getWebSearchProviderMetadata(provider) {
   return webSearch.getWebSearchProvider(provider);
 }
@@ -925,6 +929,10 @@ async function ensureValidatedWebSearchCredential(provider) {
 
   while (true) {
     if (!apiKey) {
+      if (isNonInteractive()) {
+        console.error(`  ${credentialEnv} is required for ${label} in non-interactive mode.`);
+        return null;
+      }
       apiKey = await promptWebSearchApiKey(provider);
       usingSavedKey = false;
     }
@@ -943,6 +951,7 @@ async function ensureValidatedWebSearchCredential(provider) {
     if (validation.message) {
       console.error(`  ${validation.message}`);
     }
+    if (isNonInteractive()) return null;
 
     const action = await promptWebSearchRecovery(provider, validation);
     if (action === "back") return null;
