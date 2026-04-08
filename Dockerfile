@@ -255,7 +255,7 @@ RUN chown root:root /sandbox/.nemoclaw \
 # Health check: poll the gateway's /health endpoint so Docker (and Compose)
 # can detect and restart unhealthy containers in standalone deployments.
 # Ref: https://github.com/NVIDIA/NemoClaw/issues/1430
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
     CMD curl -sf http://127.0.0.1:18789/health || exit 1
 
 # Entrypoint runs as root to start the gateway as the gateway user,
