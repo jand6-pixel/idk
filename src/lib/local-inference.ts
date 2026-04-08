@@ -119,7 +119,9 @@ export function validateLocalProvider(
       return {
         ok: false,
         message:
-          "Local Ollama is responding on localhost, but containers cannot reach http://host.openshell.internal:11434. Ensure Ollama listens on 0.0.0.0:11434 instead of 127.0.0.1 so sandboxes can reach it.",
+          process.platform === "darwin"
+            ? "Local Ollama is responding on localhost, but containers cannot reach http://host.openshell.internal:11434. Restart Docker Desktop and ensure host networking is enabled."
+            : "Local Ollama is responding on localhost, but containers cannot reach http://host.openshell.internal:11434. Ensure Ollama listens on 0.0.0.0:11434 (not 127.0.0.1) so sandboxes can reach it via the Docker bridge.",
       };
     default:
       return {
@@ -207,10 +209,7 @@ export function getOllamaProbeCommand(
   return `curl -sS --max-time ${timeoutSeconds} http://localhost:11434/api/generate -H 'Content-Type: application/json' -d ${shellQuote(payload)} 2>/dev/null`;
 }
 
-export function validateOllamaModel(
-  model: string,
-  runCapture: RunCaptureFn,
-): ValidationResult {
+export function validateOllamaModel(model: string, runCapture: RunCaptureFn): ValidationResult {
   const output = runCapture(getOllamaProbeCommand(model), { ignoreError: true });
   if (!output) {
     return {

@@ -29,9 +29,7 @@ describe("local inference helpers", () => {
   });
 
   it("returns the expected base URL for ollama-local", () => {
-    expect(getLocalProviderBaseUrl("ollama-local")).toBe(
-      "http://host.openshell.internal:11434/v1",
-    );
+    expect(getLocalProviderBaseUrl("ollama-local")).toBe("http://host.openshell.internal:11434/v1");
   });
 
   it("returns null for unknown local provider URLs", () => {
@@ -91,7 +89,13 @@ describe("local inference helpers", () => {
     });
     expect(result.ok).toBe(false);
     expect(result.message).toMatch(/host\.openshell\.internal:11434/);
-    expect(result.message).toMatch(/0\.0\.0\.0:11434/);
+    // Platform-aware message: macOS advises restarting Docker Desktop;
+    // Linux advises binding to 0.0.0.0 (CWE-668 / NVBUG 6014821).
+    if (process.platform === "darwin") {
+      expect(result.message).toMatch(/Restart Docker Desktop/);
+    } else {
+      expect(result.message).toMatch(/0\.0\.0\.0:11434/);
+    }
   });
 
   it("returns a clear error when vllm-local is unavailable", () => {
@@ -202,9 +206,10 @@ describe("local inference helpers", () => {
     expect(
       getBootstrapOllamaModelOptions({ totalMemoryMB: LARGE_OLLAMA_MIN_MEMORY_MB - 1 }),
     ).toEqual(["qwen2.5:7b"]);
-    expect(
-      getBootstrapOllamaModelOptions({ totalMemoryMB: LARGE_OLLAMA_MIN_MEMORY_MB }),
-    ).toEqual(["qwen2.5:7b", DEFAULT_OLLAMA_MODEL]);
+    expect(getBootstrapOllamaModelOptions({ totalMemoryMB: LARGE_OLLAMA_MIN_MEMORY_MB })).toEqual([
+      "qwen2.5:7b",
+      DEFAULT_OLLAMA_MODEL,
+    ]);
     expect(getDefaultOllamaModel(() => "", { totalMemoryMB: 16384 })).toBe("qwen2.5:7b");
   });
 
