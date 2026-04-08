@@ -171,8 +171,11 @@ RUN --mount=type=bind,source=nemoclaw-blueprint/blueprint.yaml,target=/tmp/bluep
     npm install -g "openclaw@${OPENCLAW_VERSION}" \
     && pip3 install --no-cache-dir --break-system-packages "pyyaml==6.0.3"
 
-# Basic health check for the base image.  The base doesn't run services,
-# so just verify the Node.js runtime is functional.  The production
-# Dockerfile overrides this with a gateway-specific check.
+# Baseline health check — validates the Node.js runtime only.
+# The base image doesn't run services, so a process-level check is the
+# best we can do here.  **Child images that expose services MUST override
+# this** with a service-specific probe (e.g., curl the gateway /health
+# endpoint).  The production Dockerfile already does so; any new child
+# Dockerfile should add its own HEALTHCHECK instruction as well.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
     CMD node -e "process.exit(0)" || exit 1
