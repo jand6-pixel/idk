@@ -2629,9 +2629,22 @@ const registry = require(${registryPath});
 const credentials = require(${credentialsPath});
 const childProcess = require("node:child_process");
 const { EventEmitter } = require("node:events");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const commands = [];
 runner.run = (command, opts = {}) => {
+  if (command.includes("'sandbox' 'download'")) {
+    const parts = command.match(/'([^']*)'/g) || [];
+    const downloadDir = parts.length ? parts[parts.length - 1].slice(1, -1) : null;
+    if (downloadDir) {
+      fs.mkdirSync(downloadDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(downloadDir, "config.json"),
+        JSON.stringify({ provider: "openai-prod", model: "gpt-4o" }),
+      );
+    }
+  }
   commands.push({ command, env: opts.env || null });
   return { status: 0 };
 };
@@ -2848,8 +2861,12 @@ const { createSandbox } = require(${onboardPath});
       "utf-8",
     );
     assert.match(source, /const selectionDrift = getSelectionDrift\(sandboxName, provider, model\);/);
+    assert.match(
+      source,
+      /const confirmedSelectionDrift = selectionDrift\.changed && !selectionDrift\.unknown;/,
+    );
     assert.match(source, /unknown:\s*true/);
-    assert.match(source, /else if \(selectionDrift\.changed\)/);
+    assert.match(source, /if \(confirmedSelectionDrift\)/);
     assert.match(source, /Recreating sandbox due to provider\/model drift/);
     assert.match(
       source,

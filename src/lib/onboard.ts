@@ -2422,11 +2422,17 @@ async function createSandbox(
       hasMessagingTokens &&
       messagingTokenDefs.some(({ name, token }) => token && !providerExistsInGateway(name));
     const selectionDrift = getSelectionDrift(sandboxName, provider, model);
+    const confirmedSelectionDrift = selectionDrift.changed && !selectionDrift.unknown;
 
     if (!isRecreateSandbox() && !needsProviderMigration) {
       if (isNonInteractive()) {
         if (existingSandboxState === "ready") {
-          if (selectionDrift.changed) {
+          if (confirmedSelectionDrift) {
+            note("  [non-interactive] Recreating sandbox due to provider/model drift.");
+          } else {
+            // Upsert messaging providers even on reuse so credential changes take
+            // effect without requiring a full sandbox recreation.
+            upsertMessagingProviders(messagingTokenDefs);
             if (selectionDrift.unknown) {
               note(
                 "  [non-interactive] Existing provider/model selection is unreadable; reusing sandbox.",
@@ -2434,19 +2440,12 @@ async function createSandbox(
               note(
                 "  [non-interactive] Set NEMOCLAW_RECREATE_SANDBOX=1 (or --recreate-sandbox) to force recreation.",
               );
-              upsertMessagingProviders(messagingTokenDefs);
-              ensureDashboardForward(sandboxName, chatUiUrl);
-              return sandboxName;
+            } else {
+              note(`  [non-interactive] Sandbox '${sandboxName}' exists and is ready — reusing it`);
+              note(
+                "  Pass --recreate-sandbox or set NEMOCLAW_RECREATE_SANDBOX=1 to force recreation.",
+              );
             }
-            note("  [non-interactive] Recreating sandbox due to provider/model drift.");
-          } else {
-            // Upsert messaging providers even on reuse so credential changes take
-            // effect without requiring a full sandbox recreation.
-            upsertMessagingProviders(messagingTokenDefs);
-            note(`  [non-interactive] Sandbox '${sandboxName}' exists and is ready — reusing it`);
-            note(
-              "  Pass --recreate-sandbox or set NEMOCLAW_RECREATE_SANDBOX=1 to force recreation.",
-            );
             ensureDashboardForward(sandboxName, chatUiUrl);
             return sandboxName;
           }
@@ -2456,7 +2455,7 @@ async function createSandbox(
           process.exit(1);
         }
       } else if (existingSandboxState === "ready") {
-        if (selectionDrift.changed) {
+        if (confirmedSelectionDrift) {
           const confirmed = await confirmRecreateForSelectionDrift(
             sandboxName,
             selectionDrift,
@@ -2493,7 +2492,7 @@ async function createSandbox(
     if (needsProviderMigration) {
       console.log(`  Sandbox '${sandboxName}' exists but messaging providers are not attached.`);
       console.log("  Recreating to ensure credentials flow through the provider pipeline.");
-    } else if (selectionDrift.changed) {
+    } else if (confirmedSelectionDrift) {
       note(`  Sandbox '${sandboxName}' exists — recreating to apply model/provider change.`);
     } else if (existingSandboxState === "ready") {
       note(`  Sandbox '${sandboxName}' exists and is ready — recreating by explicit request.`);
