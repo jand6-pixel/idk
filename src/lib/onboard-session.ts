@@ -58,6 +58,7 @@ export interface Session {
   preferredInferenceApi: string | null;
   nimContainer: string | null;
   webSearchConfig: WebSearchConfig | null;
+  messagingChannels: string[] | null;
   policyPresets: string[] | null;
   metadata: SessionMetadata;
   steps: Record<string, StepState>;
@@ -87,6 +88,7 @@ export interface SessionUpdates {
   preferredInferenceApi?: string;
   nimContainer?: string;
   webSearchConfig?: WebSearchConfig | null;
+  messagingChannels?: string[];
   policyPresets?: string[];
   metadata?: { gatewayName?: string; fromDockerfile?: string | null };
 }
@@ -200,6 +202,9 @@ export function createSession(overrides: Partial<Session> = {}): Session {
       overrides.webSearchConfig && overrides.webSearchConfig.fetchEnabled === true
         ? { fetchEnabled: true }
         : null,
+    messagingChannels: Array.isArray(overrides.messagingChannels)
+      ? overrides.messagingChannels.filter((value) => typeof value === "string")
+      : null,
     policyPresets: Array.isArray(overrides.policyPresets)
       ? overrides.policyPresets.filter((value) => typeof value === "string")
       : null,
@@ -237,6 +242,9 @@ export function normalizeSession(data: unknown): Session | null {
       (d.webSearchConfig as Record<string, unknown>).fetchEnabled === true
         ? { fetchEnabled: true }
         : null,
+    messagingChannels: Array.isArray(d.messagingChannels)
+      ? (d.messagingChannels as unknown[]).filter((value) => typeof value === "string") as string[]
+      : null,
     policyPresets: Array.isArray(d.policyPresets)
       ? (d.policyPresets as unknown[]).filter((value) => typeof value === "string") as string[]
       : null,
@@ -430,6 +438,9 @@ export function filterSafeUpdates(updates: SessionUpdates): Partial<Session> {
   if (Array.isArray(updates.policyPresets)) {
     safe.policyPresets = updates.policyPresets.filter((value) => typeof value === "string");
   }
+  if (Array.isArray(updates.messagingChannels)) {
+    safe.messagingChannels = updates.messagingChannels.filter((value) => typeof value === "string");
+  }
   if (isObject(updates.metadata) && typeof updates.metadata.gatewayName === "string") {
     safe.metadata = {
       gatewayName: updates.metadata.gatewayName,
@@ -522,6 +533,7 @@ export function summarizeForDebug(session: Session | null = loadSession()): Reco
     preferredInferenceApi: session.preferredInferenceApi,
     nimContainer: session.nimContainer,
     policyPresets: session.policyPresets,
+    messagingChannels: session.messagingChannels,
     lastStepStarted: session.lastStepStarted,
     lastCompletedStep: session.lastCompletedStep,
     failure: session.failure,
