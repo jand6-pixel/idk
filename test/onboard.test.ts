@@ -1650,9 +1650,24 @@ const { setupInference } = require(${onboardPath});
 const runner = require(${runnerPath});
 const registry = require(${registryPath});
 const credentials = require(${credentialsPath});
+const childProcess = require("node:child_process");
+const { EventEmitter } = require("node:events");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const commands = [];
 runner.run = (command, opts = {}) => {
+  if (command.includes("'sandbox' 'download'")) {
+    const parts = command.match(/'([^']*)'/g) || [];
+    const downloadDir = parts.length ? parts[parts.length - 1].slice(1, -1) : null;
+    if (downloadDir) {
+      fs.mkdirSync(downloadDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(downloadDir, "config.json"),
+        JSON.stringify({ provider: "nvidia-prod", model: "gpt-5.4" }),
+      );
+    }
+  }
   commands.push({ command, env: opts.env || null });
   return { status: 0 };
 };
@@ -2491,9 +2506,24 @@ const { createSandbox } = require(${onboardPath});
 const runner = require(${runnerPath});
 const registry = require(${registryPath});
 const credentials = require(${credentialsPath});
+const childProcess = require("node:child_process");
+const { EventEmitter } = require("node:events");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const commands = [];
 runner.run = (command, opts = {}) => {
+  if (command.includes("'sandbox' 'download'")) {
+    const parts = command.match(/'([^']*)'/g) || [];
+    const downloadDir = parts.length ? parts[parts.length - 1].slice(1, -1) : null;
+    if (downloadDir) {
+      fs.mkdirSync(downloadDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(downloadDir, "config.json"),
+        JSON.stringify({ provider: "nvidia-prod", model: "gpt-5.4" }),
+      );
+    }
+  }
   commands.push({ command, env: opts.env || null });
   return { status: 0 };
 };
@@ -2507,6 +2537,18 @@ registry.getSandbox = () => ({ name: "my-assistant", gpuEnabled: false });
 
 // Mock prompt to return "y" (reuse)
 credentials.prompt = async () => "y";
+
+childProcess.spawn = (...args) => {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  commands.push({ command: args[1]?.[1] || String(args[0]), env: args[2]?.env || null });
+  process.nextTick(() => {
+    child.stdout.emit("data", Buffer.from("Created sandbox: my-assistant\n"));
+    child.emit("close", 0);
+  });
+  return child;
+};
 
 const { createSandbox } = require(${onboardPath});
 
@@ -2562,7 +2604,7 @@ const { createSandbox } = require(${onboardPath});
   );
 
   it(
-    "interactive mode deletes and recreates sandbox when user declines reuse",
+    "interactive mode deletes and recreates sandbox when user confirms drift recreate",
     { timeout: 60_000 },
     async () => {
       const repoRoot = path.join(import.meta.dirname, "..");
@@ -2607,8 +2649,8 @@ registry.removeSandbox = () => true;
 const preflight = require(${JSON.stringify(path.join(repoRoot, "bin", "lib", "preflight.js"))});
 preflight.checkPortAvailable = async () => ({ ok: true });
 
-// Mock prompt to return "n" (decline reuse)
-credentials.prompt = async () => "n";
+// Mock prompt to return "y" (confirm recreate)
+credentials.prompt = async () => "y";
 
 childProcess.spawn = (...args) => {
   const child = new EventEmitter();
@@ -2661,15 +2703,15 @@ const { createSandbox } = require(${onboardPath});
 
       assert.ok(
         payload.commands.some((entry) => entry.command.includes("'sandbox' 'delete'")),
-        "should delete existing sandbox when user declines reuse",
+        "should delete existing sandbox when user confirms recreate",
       );
       assert.ok(
         payload.commands.some((entry) => entry.command.includes("'sandbox' 'create'")),
-        "should create a new sandbox when user declines reuse",
+        "should create a new sandbox when user confirms recreate",
       );
       assert.ok(
-        result.stdout.includes("already exists"),
-        "should show 'already exists' message before prompting",
+        result.stdout.includes("requested inference selection changed"),
+        "should show drift warning before prompting",
       );
     },
   );
@@ -2802,10 +2844,11 @@ const { createSandbox } = require(${onboardPath});
   );
   it("detects provider/model drift and avoids silent reuse", () => {
     const source = fs.readFileSync(
-      path.join(import.meta.dirname, "..", "bin", "lib", "onboard.js"),
+      path.join(import.meta.dirname, "..", "src", "lib", "onboard.ts"),
       "utf-8",
     );
     assert.match(source, /const selectionDrift = getSelectionDrift\(sandboxName, provider, model\);/);
+    assert.match(source, /unknown:\s*true/);
     assert.match(source, /else if \(selectionDrift\.changed\)/);
     assert.match(source, /Recreating sandbox due to provider\/model drift/);
     assert.match(
@@ -2816,7 +2859,7 @@ const { createSandbox } = require(${onboardPath});
 
   it("prompts before destructive recreate when drift is detected in interactive mode", () => {
     const source = fs.readFileSync(
-      path.join(import.meta.dirname, "..", "bin", "lib", "onboard.js"),
+      path.join(import.meta.dirname, "..", "src", "lib", "onboard.ts"),
       "utf-8",
     );
     assert.match(source, /async function confirmRecreateForSelectionDrift/);
