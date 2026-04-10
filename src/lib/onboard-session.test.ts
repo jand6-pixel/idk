@@ -126,7 +126,7 @@ describe("onboard session", () => {
     fs.mkdirSync(path.dirname(session.SESSION_FILE), { recursive: true });
     fs.writeFileSync(
       session.SESSION_FILE,
-      JSON.stringify({ version: 1, metadata: { gatewayName: 123 } }),
+      JSON.stringify({ version: session.SESSION_VERSION, metadata: { gatewayName: 123 } }),
     );
     const loaded = session.loadSession();
     expect(loaded).not.toBeNull();
@@ -144,17 +144,6 @@ describe("onboard session", () => {
     const loaded = session.loadSession();
     expect(loaded.metadata.gatewayName).toBe("nemoclaw");
     expect(loaded.metadata.token).toBeUndefined();
-  });
-
-  it("drops non-string gatewayName during normalization", () => {
-    fs.mkdirSync(path.dirname(session.SESSION_FILE), { recursive: true });
-    fs.writeFileSync(
-      session.SESSION_FILE,
-      JSON.stringify({ version: 1, metadata: { gatewayName: 123 } }),
-    );
-    const loaded = session.loadSession();
-    expect(loaded).not.toBeNull();
-    expect(loaded!.metadata.gatewayName).toBe("nemoclaw");
   });
 
   it("returns null for corrupt session data", () => {
