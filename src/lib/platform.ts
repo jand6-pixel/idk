@@ -120,8 +120,31 @@ function detectDockerHost(opts = {}) {
   return null;
 }
 
+function detectGatewayBackend(opts = {}) {
+  const env = opts.env ?? process.env;
+  const override = env.NEMOCLAW_GATEWAY_BACKEND;
+  if (override === "vm" || override === "docker") return override;
+
+  const vmAvailable =
+    typeof opts.vmAvailable === "boolean"
+      ? opts.vmAvailable
+      : false; // caller should pass actual detection result
+  const dockerAvailable =
+    typeof opts.dockerAvailable === "boolean"
+      ? opts.dockerAvailable
+      : detectDockerHost(opts) !== null;
+
+  // GPU inference is routed through inference.local (OpenShell L7 proxy
+  // → host inference server), so the sandbox/gateway never needs direct
+  // GPU access. The VM backend works for all scenarios.
+  if (vmAvailable) return "vm";
+  if (dockerAvailable) return "docker";
+  return "unknown";
+}
+
 export {
   detectDockerHost,
+  detectGatewayBackend,
   findColimaDockerSocket,
   getColimaDockerSocketCandidates,
   getDockerSocketCandidates,

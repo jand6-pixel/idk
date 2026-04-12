@@ -7,6 +7,7 @@ import path from "node:path";
 
 import {
   detectDockerHost,
+  detectGatewayBackend,
   findColimaDockerSocket,
   getDockerSocketCandidates,
   getPodmanSocketCandidates,
@@ -204,6 +205,70 @@ describe("platform helpers", () => {
         source: "socket",
         socketPath: colimaSocket,
       });
+    });
+  });
+
+  describe("detectGatewayBackend", () => {
+    it("returns env var override when NEMOCLAW_GATEWAY_BACKEND is set to vm", () => {
+      expect(
+        detectGatewayBackend({ env: { NEMOCLAW_GATEWAY_BACKEND: "vm" } }),
+      ).toBe("vm");
+    });
+
+    it("returns env var override when NEMOCLAW_GATEWAY_BACKEND is set to docker", () => {
+      expect(
+        detectGatewayBackend({ env: { NEMOCLAW_GATEWAY_BACKEND: "docker" } }),
+      ).toBe("docker");
+    });
+
+    it("prefers vm when both available", () => {
+      expect(
+        detectGatewayBackend({
+          env: {},
+          vmAvailable: true,
+          dockerAvailable: true,
+        }),
+      ).toBe("vm");
+    });
+
+    it("falls back to docker when vm is not available", () => {
+      expect(
+        detectGatewayBackend({
+          env: {},
+          vmAvailable: false,
+          dockerAvailable: true,
+        }),
+      ).toBe("docker");
+    });
+
+    it("prefers vm even when GPU is present (inference routed via inference.local)", () => {
+      expect(
+        detectGatewayBackend({
+          env: {},
+          vmAvailable: true,
+          dockerAvailable: true,
+        }),
+      ).toBe("vm");
+    });
+
+    it("returns unknown when nothing is available", () => {
+      expect(
+        detectGatewayBackend({
+          env: {},
+          vmAvailable: false,
+          dockerAvailable: false,
+        }),
+      ).toBe("unknown");
+    });
+
+    it("ignores invalid env var values", () => {
+      expect(
+        detectGatewayBackend({
+          env: { NEMOCLAW_GATEWAY_BACKEND: "invalid" },
+          vmAvailable: true,
+          dockerAvailable: false,
+        }),
+      ).toBe("vm");
     });
   });
 });

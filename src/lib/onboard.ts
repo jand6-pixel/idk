@@ -39,7 +39,8 @@ const {
   getProviderSelectionConfig,
   parseGatewayInference,
 } = require("./inference-config");
-const { inferContainerRuntime, isWsl, shouldPatchCoredns } = require("./platform");
+const { detectGatewayBackend, inferContainerRuntime, isWsl, shouldPatchCoredns } = require("./platform");
+const { isOpenshellVmAvailable } = require("./openshell");
 const { resolveOpenshell } = require("./resolve-openshell");
 const {
   prompt,
@@ -102,6 +103,10 @@ const DIM = USE_COLOR ? "\x1b[2m" : "";
 const RESET = USE_COLOR ? "\x1b[0m" : "";
 let OPENSHELL_BIN = null;
 const GATEWAY_NAME = "nemoclaw";
+const VM_PID_FILE = path.join(process.env.HOME || "/tmp", ".nemoclaw", "openshell-vm.pid");
+const VM_LOG_FILE = path.join(process.env.HOME || "/tmp", ".nemoclaw", "openshell-vm.log");
+// openshell-vm prefixes instance names: gateway_name("nemoclaw") → "openshell-vm-nemoclaw"
+const VM_GATEWAY_NAME = `openshell-vm-${GATEWAY_NAME}`;
 const BACK_TO_SELECTION = "__NEMOCLAW_BACK_TO_SELECTION__";
 const OPENCLAW_LAUNCH_AGENT_PLIST = "~/Library/LaunchAgents/ai.openclaw.gateway.plist";
 
@@ -1649,6 +1654,14 @@ function sleep(seconds) {
 }
 
 function destroyGateway() {
+  // Check if we're using the VM backend — stop the process instead of Docker cleanup
+  const session = onboardSession.loadSession();
+  if (session?.gatewayBackend === "vm") {
+    stopVmGateway();
+    registry.clearAll();
+    return;
+  }
+
   const destroyResult = runOpenshell(["gateway", "destroy", "-g", GATEWAY_NAME], {
     ignoreError: true,
   });
@@ -1673,25 +1686,38 @@ async function ensureNamedCredential(envName, label, helpUrl = null) {
   return replaceNamedCredential(envName, label, helpUrl);
 }
 
-function waitForSandboxReady(sandboxName, attempts = 10, delaySeconds = 2) {
+function waitForSandboxReady(sandboxName, attempts = null, delaySeconds = 2) {
+  const sess = onboardSession.loadSession();
+  const isVm = sess?.gatewayBackend === "vm";
+  if (attempts === null) {
+    // VM backend: pods take longer to stabilize (image unpacking, init containers)
+    attempts = isVm ? 30 : 10;
+  }
   for (let i = 0; i < attempts; i += 1) {
-    const podPhase = runCaptureOpenshell(
-      [
-        "doctor",
-        "exec",
-        "--",
-        "kubectl",
-        "-n",
-        "openshell",
-        "get",
-        "pod",
-        sandboxName,
-        "-o",
-        "jsonpath={.status.phase}",
-      ],
-      { ignoreError: true },
-    );
-    if (podPhase === "Running") return true;
+    if (isVm) {
+      // `openshell doctor exec` is Docker-specific (uses docker exec).
+      // Use `sandbox list` which works via gRPC for both backends.
+      const list = runCaptureOpenshell(["sandbox", "list"], { ignoreError: true });
+      if (isSandboxReady(list, sandboxName)) return true;
+    } else {
+      const podPhase = runCaptureOpenshell(
+        [
+          "doctor",
+          "exec",
+          "--",
+          "kubectl",
+          "-n",
+          "openshell",
+          "get",
+          "pod",
+          sandboxName,
+          "-o",
+          "jsonpath={.status.phase}",
+        ],
+        { ignoreError: true },
+      );
+      if (podPhase === "Running") return true;
+    }
     sleep(delaySeconds);
   }
   return false;
@@ -1793,7 +1819,7 @@ async function preflight() {
       }
     } else {
       const parts = currentVersion.split(".").map(Number);
-      const minParts = [0, 0, 24]; // must match MIN_VERSION in scripts/install-openshell.sh
+      const minParts = [0, 0, 26]; // must match MIN_VERSION in scripts/install-openshell.sh
       const needsUpgrade =
         parts[0] < minParts[0] ||
         (parts[0] === minParts[0] && parts[1] < minParts[1]) ||
@@ -2018,8 +2044,288 @@ async function preflight() {
 
 // ── Step 2: Gateway ──────────────────────────────────────────────
 
+// ── VM gateway lifecycle helpers ────────────────────────────────
+
+function writeVmPidFile(pid) {
+  const dir = path.dirname(VM_PID_FILE);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(VM_PID_FILE, String(pid), { mode: 0o600 });
+}
+
+function readVmPid() {
+  try {
+    const raw = fs.readFileSync(VM_PID_FILE, "utf-8").trim();
+    const pid = Number(raw);
+    return Number.isFinite(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+function isVmProcessAlive(pid = readVmPid()) {
+  if (!pid || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function stopVmGateway() {
+  const pid = readVmPid();
+  if (pid && isVmProcessAlive(pid)) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      /* already dead */
+    }
+    // Give the process a moment to exit
+    for (let i = 0; i < 10; i++) {
+      if (!isVmProcessAlive(pid)) break;
+      sleep(1);
+    }
+    // Force kill if still alive
+    if (isVmProcessAlive(pid)) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* already dead */
+      }
+    }
+  }
+  try {
+    fs.unlinkSync(VM_PID_FILE);
+  } catch {
+    /* may not exist */
+  }
+}
+
+function isVmGatewayHealthy() {
+  if (!isVmProcessAlive()) return false;
+  // openshell-vm registers itself under "openshell-vm-nemoclaw", not "nemoclaw".
+  // Use -g to target the correct gateway metadata.
+  runOpenshell(["gateway", "select", VM_GATEWAY_NAME], { ignoreError: true });
+  const status = runCaptureOpenshell(["status"], { ignoreError: true });
+  return status.includes("Connected");
+}
+
+async function startVmGatewayProcess({ exitOnFailure = true } = {}) {
+  // If a healthy VM gateway is already running, reuse it
+  if (isVmGatewayHealthy()) {
+    console.log("  ✓ Reusing existing VM gateway");
+    process.env.OPENSHELL_GATEWAY = VM_GATEWAY_NAME;
+    return;
+  }
+
+  // Stop any stale VM process
+  stopVmGateway();
+
+  console.log("  Starting openshell-vm gateway...");
+  const dir = path.dirname(VM_LOG_FILE);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+
+  // If the E2E test downloaded a VM runtime, prefer it over the embedded
+  // one — the downloaded runtime matches the release tag and may contain
+  // fixes not yet baked into the binary's embedded copy.
+  const vmEnv = { ...process.env };
+  const downloadedRuntime = path.join(
+    process.env.XDG_DATA_HOME || path.join(process.env.HOME || "/tmp", ".local", "share"),
+    "openshell-vm",
+  );
+  if (!vmEnv.OPENSHELL_VM_RUNTIME_DIR && fs.existsSync(path.join(downloadedRuntime, "gvproxy"))) {
+    vmEnv.OPENSHELL_VM_RUNTIME_DIR = downloadedRuntime;
+    console.log(`  Using downloaded VM runtime: ${downloadedRuntime}`);
+  }
+
+  // Ensure rootfs is extracted before booting so we can patch the init
+  // script. openshell-vm's embedded kernel has CONFIG_POSIX_MQUEUE=y but
+  // the init script doesn't mount the mqueue filesystem. runc needs
+  // /dev/mqueue to create container sandboxes — without it k3s pods fail
+  // with "error mounting mqueue: no such device".
+  const prepResult = spawnSync("openshell-vm", ["--name", GATEWAY_NAME, "prepare-rootfs"], {
+    cwd: ROOT,
+    env: vmEnv,
+    encoding: "utf-8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const prepOutput = (prepResult.stdout || "").trim();
+  const prepErr = (prepResult.stderr || "").trim();
+  if (prepResult.status !== 0) {
+    console.log(`  prepare-rootfs failed (exit ${prepResult.status}): ${prepErr.slice(0, 200)}`);
+  }
+  if (prepOutput) {
+    const rootfsDir = prepOutput;
+    console.log(`  Rootfs: ${rootfsDir}`);
+    const initScript = path.join(rootfsDir, "srv", "openshell-vm-init.sh");
+    // The vm-dev kernel (built 2026-04-09) predates CONFIG_POSIX_MQUEUE
+    // (added 2026-04-10, commit d8cf7951). runc fails mounting mqueue
+    // in container namespaces. k3s bundles its own runc in
+    // /var/lib/rancher/k3s/data/<hash>/bin/ — extracted at startup,
+    // so we can't pre-patch the binary. Instead, write a containerd
+    // config template that configures the runtime to use our wrapper.
+    //
+    // k3s reads /var/lib/rancher/k3s/agent/etc/containerd/config.toml.tmpl
+    // before generating its containerd config. We inject a [plugins]
+    // section that sets the runtime binary to our wrapper script.
+    const shimDir = path.join(rootfsDir, "opt", "nemoclaw");
+    fs.mkdirSync(shimDir, { recursive: true });
+
+    // The wrapper script: finds the k3s-bundled runc and calls it after
+    // stripping mqueue from config.json.
+    const shimPath = path.join(shimDir, "runc-shim");
+    fs.writeFileSync(shimPath, [
+      "#!/bin/sh",
+      "# runc shim: strip mqueue mounts for kernels without CONFIG_POSIX_MQUEUE",
+      "# Find the real k3s-bundled runc",
+      'REAL=$(find /var/lib/rancher/k3s/data -name runc -type f 2>/dev/null | head -1)',
+      '[ -z "$REAL" ] && REAL=/usr/bin/runc',
+      '# Replace mqueue with tmpfs in config.json (mqueue needs CONFIG_POSIX_MQUEUE)',
+      'for a in "$@"; do',
+      '  [ -f "$a/config.json" ] && sed -i \'s/"type": *"mqueue"/"type": "tmpfs"/g\' "$a/config.json" 2>/dev/null',
+      "done",
+      'exec "$REAL" "$@"',
+      "",
+    ].join("\n"));
+    fs.chmodSync(shimPath, 0o755);
+
+    // Patch init script: add mqueue test + containerd config template
+    if (fs.existsSync(initScript)) {
+      const initContent = fs.readFileSync(initScript, "utf-8");
+      if (!initContent.includes("nemoclaw-mqueue-fix")) {
+        const patchLines = [
+          "",
+          "# ── nemoclaw-mqueue-fix: work around missing CONFIG_POSIX_MQUEUE in vm-dev kernel ──",
+          "mkdir -p /tmp/_mqtest 2>/dev/null || true",
+          "if ! mount -t mqueue mqueue /tmp/_mqtest 2>/dev/null; then",
+          "  ts 'kernel lacks mqueue — configuring containerd to use runc shim'",
+          "  _tmpl_dir=/var/lib/rancher/k3s/agent/etc/containerd",
+          '  mkdir -p "$_tmpl_dir"',
+          '  cat > "$_tmpl_dir/config.toml.tmpl" << \'CTRD_TMPL\'',
+          "version = 2",
+          '[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc]',
+          '  runtime_type = "io.containerd.runc.v2"',
+          '[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]',
+          '  BinaryName = "/opt/nemoclaw/runc-shim"',
+          "CTRD_TMPL",
+          "else",
+          "  umount /tmp/_mqtest 2>/dev/null || true",
+          "fi",
+          "rmdir /tmp/_mqtest 2>/dev/null || true",
+          "",
+        ].join("\n");
+        const patched = initContent.replace(
+          /^(K3S_ARGS=\()/m,
+          patchLines + "$1",
+        );
+        if (patched !== initContent) {
+          fs.writeFileSync(initScript, patched);
+          console.log("  Patched VM init: containerd runc shim for mqueue");
+        } else {
+          console.log("  Init script patch: K3S_ARGS insertion point not found");
+        }
+      } else {
+        console.log("  Init script already has mqueue fix");
+      }
+    } else {
+      console.log(`  Init script not found at: ${initScript}`);
+    }
+  } else {
+    console.log("  prepare-rootfs returned no output");
+  }
+
+  // The vm-dev openshell-sandbox binary was built with cargo-zigbuild on
+  // a host with glibc 2.39, but sandbox containers use Ubuntu 22.04
+  // (glibc 2.35). The binary fails with "GLIBC_2.38 not found". Fix:
+  // extract the compatible binary from the Docker gateway image, which
+  // was built with rust:1.88-slim (Debian bookworm, glibc 2.36).
+  if (prepOutput) {
+    const supervisorPath = path.join(prepOutput, "opt", "openshell", "bin", "openshell-sandbox");
+    if (fs.existsSync(supervisorPath)) {
+      const gatewayImage = `ghcr.io/nvidia/openshell/cluster:${
+        require("./openshell").getInstalledOpenshellVersion("openshell", { ignoreError: true }) || "0.0.26"
+      }`;
+      console.log(`  Checking supervisor glibc compatibility...`);
+      // Extract openshell-sandbox from the Docker gateway image
+      const extractResult = run(
+        `docker create --name nemoclaw-extract-supervisor ${shellQuote(gatewayImage)} true 2>/dev/null && ` +
+        `docker cp nemoclaw-extract-supervisor:/opt/openshell/bin/openshell-sandbox ${shellQuote(supervisorPath)}.docker 2>/dev/null; ` +
+        `docker rm -f nemoclaw-extract-supervisor 2>/dev/null`,
+        { ignoreError: true, suppressOutput: true },
+      );
+      const dockerSupervisor = `${supervisorPath}.docker`;
+      if (extractResult.status === 0 && fs.existsSync(dockerSupervisor)) {
+        fs.renameSync(dockerSupervisor, supervisorPath);
+        fs.chmodSync(supervisorPath, 0o755);
+        console.log("  Replaced VM supervisor with Docker-compatible binary");
+      } else {
+        try { fs.unlinkSync(dockerSupervisor); } catch { /* may not exist */ }
+      }
+    }
+  }
+
+  // --mem 4096: CI runners (16GB) can't spare the default 8GB while also
+  // running k3s image pulls; 4GB is enough for a lightweight gateway.
+  const vmArgs = ["--name", GATEWAY_NAME, "--mem", "4096"];
+
+  const logFd = fs.openSync(VM_LOG_FILE, "a");
+  const child = spawn("openshell-vm", vmArgs, {
+    cwd: ROOT,
+    env: vmEnv,
+    stdio: ["ignore", logFd, logFd],
+    detached: true,
+  });
+  child.unref();
+  fs.closeSync(logFd);
+
+  writeVmPidFile(child.pid);
+
+  // openshell-vm boots k3s inside a microVM and runs its own bootstrap
+  // (PKI generation, helm install, health check). This takes significantly
+  // longer than Docker gateway start — up to ~120s on first boot.
+  // The binary itself polls gRPC health for 90s internally, so our outer
+  // poll should exceed that to avoid racing against the inner check.
+  const healthPollCount = envInt("NEMOCLAW_HEALTH_POLL_COUNT", 60);
+  const healthPollInterval = envInt("NEMOCLAW_HEALTH_POLL_INTERVAL", 3);
+  for (let i = 0; i < healthPollCount; i++) {
+    if (!isVmProcessAlive(child.pid)) {
+      break; // Process died
+    }
+    if (isVmGatewayHealthy()) {
+      console.log("  ✓ VM gateway is healthy");
+      process.env.OPENSHELL_GATEWAY = VM_GATEWAY_NAME;
+      return;
+    }
+    if (i < healthPollCount - 1) sleep(healthPollInterval);
+  }
+
+  // Failed — show tail of log for diagnostics
+  if (exitOnFailure) {
+    console.error("  VM gateway failed to start.");
+    console.error("  Check logs: " + VM_LOG_FILE);
+    try {
+      const tail = fs.readFileSync(VM_LOG_FILE, "utf-8").split("\n").slice(-10).join("\n");
+      if (tail.trim()) console.error("  Last log lines:\n" + tail);
+    } catch { /* best effort */ }
+    process.exit(1);
+  }
+  throw new Error("VM gateway failed to start");
+}
+
 async function startGatewayWithOptions(_gpu, { exitOnFailure = true } = {}) {
   step(2, 8, "Starting OpenShell gateway");
+
+  // Detect which backend to use
+  const backend = detectGatewayBackend({
+    vmAvailable: isOpenshellVmAvailable(),
+  });
+
+  // VM backend — delegate to openshell-vm process lifecycle
+  if (backend === "vm") {
+    console.log("  Using VM backend (openshell-vm)");
+    await startVmGatewayProcess({ exitOnFailure });
+    return "vm";
+  }
 
   const gatewayStatus = runCaptureOpenshell(["status"], { ignoreError: true });
   const gwInfo = runCaptureOpenshell(["gateway", "info", "-g", GATEWAY_NAME], {
@@ -2030,7 +2336,7 @@ async function startGatewayWithOptions(_gpu, { exitOnFailure = true } = {}) {
     console.log("  ✓ Reusing existing gateway");
     runOpenshell(["gateway", "select", GATEWAY_NAME], { ignoreError: true });
     process.env.OPENSHELL_GATEWAY = GATEWAY_NAME;
-    return;
+    return "docker";
   }
 
   // When a stale gateway is detected (metadata exists but container is gone,
@@ -2151,6 +2457,7 @@ async function startGatewayWithOptions(_gpu, { exitOnFailure = true } = {}) {
   sleep(5);
   runOpenshell(["gateway", "select", GATEWAY_NAME], { ignoreError: true });
   process.env.OPENSHELL_GATEWAY = GATEWAY_NAME;
+  return "docker";
 }
 
 async function startGateway(_gpu) {
@@ -2175,6 +2482,27 @@ function getGatewayStartEnv() {
 }
 
 async function recoverGatewayRuntime() {
+  // Check session for stored backend preference
+  const session = onboardSession.loadSession();
+  const backend = session?.gatewayBackend || detectGatewayBackend({
+    vmAvailable: isOpenshellVmAvailable(),
+  });
+
+  // VM backend recovery — restart the openshell-vm process
+  if (backend === "vm") {
+    if (isVmGatewayHealthy()) {
+      process.env.OPENSHELL_GATEWAY = VM_GATEWAY_NAME;
+      return true;
+    }
+    try {
+      await startVmGatewayProcess({ exitOnFailure: false });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // Docker backend recovery (existing path)
   runOpenshell(["gateway", "select", GATEWAY_NAME], { ignoreError: true });
   let status = runCaptureOpenshell(["status"], { ignoreError: true });
   if (status.includes("Connected") && isSelectedGateway(status)) {
@@ -2446,9 +2774,92 @@ async function createSandbox(
     const defaultPolicyPath = path.join(ROOT, "nemoclaw-blueprint", "policies", "openclaw-sandbox.yaml");
     basePolicyPath = (agent && agentOnboard.getAgentPolicyPath(agent)) || defaultPolicyPath;
   }
+  // VM backend: build the image locally and import it into the VM's
+  // containerd via virtio-fs + exec agent, then pass --from <image-ref>
+  // so openshell CLI skips its Docker-based push (which fails without
+  // a Docker container).
+  const session = onboardSession.loadSession();
+  const useVmImagePath = session?.gatewayBackend === "vm";
+  let imageRef = null;
+  if (useVmImagePath) {
+    const tag = `nemoclaw-sandbox:${sandboxName}`;
+    console.log("  Building sandbox image locally (VM backend)...");
+    const buildResult = run(
+      `docker build -t ${shellQuote(tag)} -f ${shellQuote(stagedDockerfile)} ${shellQuote(path.dirname(stagedDockerfile))}`,
+      { ignoreError: true },
+    );
+    if (buildResult.status !== 0) {
+      console.error("  Docker build failed — falling back to standard path");
+    } else {
+      // Export and import into VM containerd via virtio-fs
+      const prepOut = runCapture(
+        `openshell-vm --name ${shellQuote(GATEWAY_NAME)} prepare-rootfs`,
+        { ignoreError: true },
+      );
+      const rootfsDir = (prepOut || "").trim();
+      // /tmp is overlaid by a tmpfs mount inside the VM, so files written
+      // to rootfs/tmp/ on the host are invisible inside the guest. Use
+      // /opt/nemoclaw/ which lives on the virtio-fs rootfs directly.
+      const vmTarPath = rootfsDir
+        ? path.join(rootfsDir, "opt", "nemoclaw", "sandbox-image.tar")
+        : null;
+      if (vmTarPath) {
+        console.log("  Exporting image to VM rootfs...");
+        const saveResult = run(
+          `docker save ${shellQuote(tag)} -o ${shellQuote(vmTarPath)}`,
+          { ignoreError: true },
+        );
+        if (saveResult.status === 0) {
+          console.log("  Importing image into VM containerd...");
+          // Write a simple import script to the rootfs to avoid shell
+          // quoting issues through the openshell-vm exec agent.
+          const importScript = path.join(rootfsDir, "opt", "nemoclaw", "import-image.sh");
+          fs.writeFileSync(importScript, [
+            "#!/bin/sh",
+            "# Find the k3s-bundled ctr binary",
+            'export PATH="/usr/local/bin:/usr/bin:/bin:$PATH"',
+            'for d in /var/lib/rancher/k3s/data/*/bin; do',
+            '  [ -d "$d" ] && export PATH="$d:$PATH"',
+            "done",
+            'SOCK=/run/k3s/containerd/containerd.sock',
+            'if [ "$1" = "list" ]; then',
+            '  ctr -a "$SOCK" -n k8s.io images list 2>&1 | grep -i nemoclaw || echo "(no nemoclaw images)"',
+            '  exit',
+            'fi',
+            'TAR=/opt/nemoclaw/sandbox-image.tar',
+            'echo "PATH=$PATH"',
+            'echo "ctr=$(command -v ctr 2>&1)"',
+            'ctr -a "$SOCK" -n k8s.io images import "$TAR" 2>&1',
+          ].join("\n") + "\n");
+          fs.chmodSync(importScript, 0o755);
+          const importResult = run(
+            `openshell-vm --name ${shellQuote(GATEWAY_NAME)} exec -- /opt/nemoclaw/import-image.sh`,
+            { ignoreError: true },
+          );
+          // Debug: list images in containerd to verify the ref
+          const listResult = runCapture(
+            `openshell-vm --name ${shellQuote(GATEWAY_NAME)} exec -- /opt/nemoclaw/import-image.sh list`,
+            { ignoreError: true },
+          );
+          if (listResult) console.log(`  Containerd images: ${listResult.slice(0, 300)}`);
+          if (importResult.status === 0) {
+            // Clean up the tar inside the VM rootfs
+            try { fs.unlinkSync(vmTarPath); } catch { /* best effort */ }
+            imageRef = `docker.io/library/${tag}`;
+            console.log(`  ✓ Image imported into VM: ${imageRef}`);
+          } else {
+            console.error("  ctr import failed — falling back to standard path");
+          }
+        } else {
+          console.error("  docker save failed — falling back to standard path");
+        }
+      }
+    }
+  }
+
   const createArgs = [
     "--from",
-    `${buildCtx}/Dockerfile`,
+    imageRef || `${buildCtx}/Dockerfile`,
     "--name",
     sandboxName,
     "--policy",
@@ -2683,11 +3094,19 @@ async function createSandbox(
 
   // DNS proxy — run a forwarder in the sandbox pod so the isolated
   // sandbox namespace can resolve hostnames (fixes #626).
-  console.log("  Setting up sandbox DNS proxy...");
-  run(
-    `bash "${path.join(SCRIPTS, "setup-dns-proxy.sh")}" ${shellQuote(GATEWAY_NAME)} ${shellQuote(sandboxName)} 2>&1 || true`,
-    { ignoreError: true },
-  );
+  // VM backend: gvproxy provides NAT networking with working DNS through
+  // the gateway IP (192.168.127.1). The DNS proxy script uses docker exec
+  // to reach kubectl inside the gateway container — skip it for VM.
+  const currentSession = onboardSession.loadSession();
+  if (currentSession?.gatewayBackend === "vm") {
+    console.log("  DNS proxy: skipped (VM backend uses gvproxy networking)");
+  } else {
+    console.log("  Setting up sandbox DNS proxy...");
+    run(
+      `bash "${path.join(SCRIPTS, "setup-dns-proxy.sh")}" ${shellQuote(GATEWAY_NAME)} ${shellQuote(sandboxName)} 2>&1 || true`,
+      { ignoreError: true },
+    );
+  }
 
   // Check that messaging providers exist in the gateway (sandbox attachment
   // cannot be verified via CLI yet — only gateway-level existence is checked).
@@ -3753,6 +4172,18 @@ function getSuggestedPolicyPresets({ enabledChannels = null, webSearchConfig = n
 async function setupOpenclaw(sandboxName, model, provider) {
   step(7, 8, "Setting up OpenClaw inside sandbox");
 
+  // VM backend: the sandbox pod may briefly flip from Ready → NotReady during
+  // init container restarts. Wait for it to stabilize before connecting.
+  const sess = onboardSession.loadSession();
+  if (sess?.gatewayBackend === "vm") {
+    for (let i = 0; i < 15; i++) {
+      const list = runCaptureOpenshell(["sandbox", "list"], { ignoreError: true });
+      if (isSandboxReady(list, sandboxName)) break;
+      if (i === 14) console.warn("  Sandbox still not ready after 30s — attempting connect anyway...");
+      else sleep(2);
+    }
+  }
+
   const selectionConfig = getProviderSelectionConfig(provider, model);
   if (selectionConfig) {
     const sandboxConfig = {
@@ -4379,6 +4810,55 @@ async function onboard(opts = {}) {
     let fromDockerfile;
     if (resume) {
       session = onboardSession.loadSession();
+
+      // VM backend: allow resuming a completed session when the gateway
+      // crashed. This handles the "kill openshell-vm → onboard --resume"
+      // recovery flow. Restart the gateway, verify sandbox is alive, done.
+      if (
+        session?.status === "complete" &&
+        session?.gatewayBackend === "vm" &&
+        !isVmGatewayHealthy()
+      ) {
+        console.log("  Completed session with dead VM gateway — restarting...");
+        await startVmGatewayProcess({ exitOnFailure: true });
+        const sandboxName = session.sandboxName;
+        if (sandboxName) {
+          // Give the sandbox time to reconnect after gateway restart
+          let sandboxOk = false;
+          for (let i = 0; i < 30; i++) {
+            const list = runCaptureOpenshell(["sandbox", "list"], { ignoreError: true });
+            if (isSandboxReady(list, sandboxName)) {
+              sandboxOk = true;
+              break;
+            }
+            sleep(2);
+          }
+          if (sandboxOk) {
+            // Wait for the inference route to be re-established after
+            // gateway restart. The openshell server needs a few seconds
+            // to reconcile providers and routes from persisted k3s state.
+            console.log(`  ✓ Sandbox '${sandboxName}' is ready — waiting for inference route...`);
+            for (let j = 0; j < 30; j++) {
+              const inference = runCaptureOpenshell(["inference", "get"], { ignoreError: true });
+              if (inference && inference.includes("inference.local")) {
+                console.log("  ✓ Gateway recovered, inference route active");
+                process.exit(0);
+              }
+              sleep(2);
+            }
+            // Inference route didn't come back within 60s — exit 0 anyway
+            // since the sandbox is running. The route may need a manual
+            // provider re-attach.
+            console.log("  ✓ Gateway recovered (inference route not yet active after 60s)");
+            process.exit(0);
+          }
+          console.log("  Gateway recovered but sandbox not ready — falling through to re-onboard...");
+        }
+        // Mark session resumable so the normal resume path can re-run steps
+        session.resumable = true;
+        onboardSession.saveSession(session);
+      }
+
       if (!session || session.resumable === false) {
         console.error("  No resumable onboarding session was found.");
         console.error("  Run: nemoclaw onboard");
@@ -4482,13 +4962,19 @@ async function onboard(opts = {}) {
       onboardSession.markStepComplete("preflight");
     }
 
+    // VM backend resume — check VM process health instead of Docker gateway state
+    const isVmBackend = session?.gatewayBackend === "vm" || detectGatewayBackend({
+      vmAvailable: isOpenshellVmAvailable(),
+    }) === "vm";
     const gatewayStatus = runCaptureOpenshell(["status"], { ignoreError: true });
     const gatewayInfo = runCaptureOpenshell(["gateway", "info", "-g", GATEWAY_NAME], {
       ignoreError: true,
     });
     const activeGatewayInfo = runCaptureOpenshell(["gateway", "info"], { ignoreError: true });
     const gatewayReuseState = getGatewayReuseState(gatewayStatus, gatewayInfo, activeGatewayInfo);
-    const canReuseHealthyGateway = gatewayReuseState === "healthy";
+    const canReuseHealthyGateway = isVmBackend
+      ? isVmGatewayHealthy()
+      : gatewayReuseState === "healthy";
     const resumeGateway =
       resume && session?.steps?.gateway?.status === "complete" && canReuseHealthyGateway;
     if (resumeGateway) {
@@ -4509,8 +4995,10 @@ async function onboard(opts = {}) {
         }
       }
       startRecordedStep("gateway");
-      await startGateway(gpu);
-      onboardSession.markStepComplete("gateway");
+      const gatewayBackendUsed = await startGateway(gpu);
+      onboardSession.markStepComplete("gateway", {
+        gatewayBackend: gatewayBackendUsed || "docker",
+      });
     }
 
     let sandboxName = session?.sandboxName || null;
@@ -4792,9 +5280,13 @@ module.exports = {
   parsePolicyPresetEnv,
   pruneStaleSandboxEntry,
   repairRecordedSandbox,
+  isVmGatewayHealthy,
+  isVmProcessAlive,
+  readVmPid,
   recoverGatewayRuntime,
   resolveDashboardForwardTarget,
   startGatewayForRecovery,
+  stopVmGateway,
   runCaptureOpenshell,
   setupInference,
   setupMessagingChannels,
