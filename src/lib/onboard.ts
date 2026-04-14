@@ -816,6 +816,7 @@ function getSelectionDrift(sandboxName, requestedProvider, requestedModel) {
     modelChanged,
     existingProvider,
     existingModel,
+    unknown: false,
   };
 }
 
