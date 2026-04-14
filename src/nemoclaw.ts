@@ -1217,7 +1217,21 @@ async function sandboxPolicyAdd(sandboxName, args = []) {
   const confirm = await askPrompt(`  Apply '${answer}' to sandbox '${sandboxName}'? [Y/n]: `);
   if (confirm.toLowerCase() === "n") return;
 
-  policies.applyPreset(sandboxName, answer);
+  try {
+    const applied = policies.applyPreset(sandboxName, answer);
+    if (applied === false) {
+      console.error(
+        `  Failed to apply preset: sandbox='${sandboxName}', preset='${answer}', result=${String(applied)}`,
+      );
+      process.exit(1);
+    }
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.error(
+      `  Failed to apply preset '${answer}' to sandbox '${sandboxName}': ${detail}`,
+    );
+    process.exit(1);
+  }
 }
 
 function sandboxPolicyList(sandboxName) {
