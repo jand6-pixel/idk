@@ -988,7 +988,13 @@ async function sandboxConnect(sandboxName, { dangerouslySkipPermissions = false 
   if (dangerouslySkipPermissions) {
     printDangerouslySkipPermissionsWarning();
     const policies = require("./lib/policies");
-    policies.applyPermissivePolicy(sandboxName);
+    try {
+      policies.applyPermissivePolicy(sandboxName);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`  Failed to apply permissive policy: ${message}`);
+      process.exit(1);
+    }
   }
   checkAndRecoverSandboxProcesses(sandboxName);
   // Print a one-shot hint before dropping the user into the sandbox
@@ -1217,7 +1223,13 @@ async function sandboxPolicyAdd(sandboxName, args = []) {
   const confirm = await askPrompt(`  Apply '${answer}' to sandbox '${sandboxName}'? [Y/n]: `);
   if (confirm.toLowerCase() === "n") return;
 
-  policies.applyPreset(sandboxName, answer);
+  try {
+    policies.applyPreset(sandboxName, answer);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`  Failed to apply policy preset: ${message}`);
+    process.exit(1);
+  }
 }
 
 function sandboxPolicyList(sandboxName) {
