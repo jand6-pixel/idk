@@ -159,6 +159,7 @@ describe("nim", () => {
           nimCapable: false,
           unifiedMemory: true,
           spark: false,
+          jetson: true,
         });
       } finally {
         restore();
@@ -255,5 +256,38 @@ describe("nim", () => {
         restore();
       }
     });
+  });
+
+  it("detects Jetson Orin and sets jetson flag", () => {
+    const runCapture = vi.fn((cmd) => {
+      if (cmd.includes("memory.total")) return "";
+      if (cmd.includes("query-gpu=name")) return "Orin";
+      if (cmd.includes("free -m")) return "7627";
+      return "";
+    });
+    const { nimModule, restore } = loadNimWithMockedRunner(runCapture);
+    try {
+      const gpu = nimModule.detectGpu();
+      expect(gpu).toMatchObject({ type: "nvidia", jetson: true, unifiedMemory: true });
+    } finally {
+      restore();
+    }
+  });
+
+  it("detects Jetson via /proc/device-tree/model fallback", () => {
+    const runCapture = vi.fn((cmd) => {
+      if (cmd.includes("memory.total")) return "";
+      if (cmd.includes("query-gpu=name")) return "";
+      if (cmd.includes("device-tree/model")) return "NVIDIA Jetson Orin Nano Super Developer Kit";
+      if (cmd.includes("free -m")) return "7627";
+      return "";
+    });
+    const { nimModule, restore } = loadNimWithMockedRunner(runCapture);
+    try {
+      const gpu = nimModule.detectGpu();
+      expect(gpu).toMatchObject({ type: "nvidia", jetson: true });
+    } finally {
+      restore();
+    }
   });
 });
