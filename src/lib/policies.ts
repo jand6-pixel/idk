@@ -1,31 +1,48 @@
-// @ts-nocheck
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 //
 // Policy preset management — list, load, merge, and apply presets.
 
-const fs = require("fs");
-const path = require("path");
-const os = require("os");
-const readline = require("readline");
-const YAML = require("yaml");
-const { ROOT, run, runCapture, shellQuote } = require("./runner");
-const registry = require("./registry");
-const { loadAgent } = require("./agent-defs");
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import readline from "node:readline";
+import YAML from "yaml";
+
+import { loadAgent } from "./agent-defs";
+import * as registry from "./registry";
+import { ROOT, run, runCapture, shellQuote } from "./runner";
+
+interface PresetInfo {
+  file: string;
+  name: string;
+  description: string;
+}
+
+interface ApplyPresetOptions {
+  access?: string;
+  [key: string]: unknown;
+}
+
+interface PolicyDocument extends Record<string, unknown> {
+  version?: number;
+  network_policies?: Record<string, unknown> | unknown[];
+}
 
 const PRESETS_DIR = path.join(ROOT, "nemoclaw-blueprint", "policies", "presets");
-function getOpenshellCommand() {
+
+function getOpenshellCommand(): string {
   const binary = process.env.NEMOCLAW_OPENSHELL_BIN;
   if (!binary) return "openshell";
   return shellQuote(binary);
 }
 
-function listPresets() {
+function listPresets(): PresetInfo[] {
   if (!fs.existsSync(PRESETS_DIR)) return [];
   return fs
     .readdirSync(PRESETS_DIR)
-    .filter((f) => f.endsWith(".yaml"))
-    .map((f) => {
+    .filter((f: string) => f.endsWith(".yaml"))
+    .map((f: string) => {
       const content = fs.readFileSync(path.join(PRESETS_DIR, f), "utf-8");
       const nameMatch = content.match(/^\s*name:\s*(.+)$/m);
       const descMatch = content.match(/^\s*description:\s*"?([^"]*)"?$/m);
@@ -37,7 +54,7 @@ function listPresets() {
     });
 }
 
-function loadPreset(name) {
+function loadPreset(name: string): string | null {
   const file = path.resolve(PRESETS_DIR, `${name}.yaml`);
   if (!file.startsWith(PRESETS_DIR + path.sep) && file !== PRESETS_DIR) {
     console.error(`  Invalid preset name: ${name}`);
@@ -50,10 +67,10 @@ function loadPreset(name) {
   return fs.readFileSync(file, "utf-8");
 }
 
-function getPresetEndpoints(content) {
-  const hosts = [];
+function getPresetEndpoints(content: string): string[] {
+  const hosts: string[] = [];
   const regex = /host:\s*([^\s,}]+)/g;
-  let match;
+  let match: RegExpExecArray | null;
   while ((match = regex.exec(content)) !== null) {
     hosts.push(match[1].replace(/^["']|["']$/g, ""));
   }
@@ -65,7 +82,7 @@ function getPresetEndpoints(content) {
  * the `network_policies:` key) from a preset file, stripping the
  * `preset:` metadata header.
  */
-function extractPresetEntries(presetContent) {
+function extractPresetEntries(presetContent: string | null | undefined): string | null {
   if (!presetContent) return null;
   const npMatch = presetContent.match(/^network_policies:\n([\s\S]*)$/m);
   if (!npMatch) return null;
@@ -76,7 +93,7 @@ function extractPresetEntries(presetContent) {
  * Parse the output of `openshell policy get --full` which has a metadata
  * header (Version, Hash, etc.) followed by `---` and then the actual YAML.
  */
-function parseCurrentPolicy(raw) {
+function parseCurrentPolicy(raw: string | null | undefined): string {
   if (!raw) return "";
   const sep = raw.indexOf("---");
   const candidate = (sep === -1 ? raw : raw.slice(sep + 3)).trim();
@@ -101,14 +118,14 @@ function parseCurrentPolicy(raw) {
 /**
  * Build the openshell policy set command with properly quoted arguments.
  */
-function buildPolicySetCommand(policyFile, sandboxName) {
+function buildPolicySetCommand(policyFile: string, sandboxName: string): string {
   return `${getOpenshellCommand()} policy set --policy ${shellQuote(policyFile)} --wait ${shellQuote(sandboxName)}`;
 }
 
 /**
  * Build the openshell policy get command with properly quoted arguments.
  */
-function buildPolicyGetCommand(sandboxName) {
+function buildPolicyGetCommand(sandboxName: string): string {
   return `${getOpenshellCommand()} policy get --full ${shellQuote(sandboxName)} 2>/dev/null`;
 }
 
@@ -116,14 +133,14 @@ function buildPolicyGetCommand(sandboxName) {
  * Text-based fallback for merging preset entries into policy YAML.
  * Used when preset entries cannot be parsed as structured YAML.
  */
-function textBasedMerge(currentPolicy, presetEntries) {
+function textBasedMerge(currentPolicy: string, presetEntries: string): string {
   if (!currentPolicy) {
     return "version: 1\n\nnetwork_policies:\n" + presetEntries;
   }
-  let merged;
+  let merged: string;
   if (/^network_policies\s*:/m.test(currentPolicy)) {
     const lines = currentPolicy.split("\n");
-    const result = [];
+    const result: string[] = [];
     let inNp = false;
     let inserted = false;
     for (const line of lines) {
@@ -163,7 +180,7 @@ function textBasedMerge(currentPolicy, presetEntries) {
  * @param {string} presetEntries - Indented network_policies entries from preset
  * @returns {string} Merged YAML
  */
-function mergePresetIntoPolicy(currentPolicy, presetEntries) {
+function mergePresetIntoPolicy(currentPolicy: string, presetEntries: string): string {
   const normalizedCurrentPolicy = parseCurrentPolicy(currentPolicy);
   if (!presetEntries) {
     return normalizedCurrentPolicy || "version: 1\n\nnetwork_policies:\n";
@@ -171,18 +188,21 @@ function mergePresetIntoPolicy(currentPolicy, presetEntries) {
 
   // Parse preset entries. They come as indented content under network_policies:,
   // so we wrap them to make valid YAML for parsing.
-  let presetPolicies;
+  let presetPolicies: Record<string, unknown> | null = null;
   try {
     const wrapped = "network_policies:\n" + presetEntries;
-    const parsed = YAML.parse(wrapped);
-    presetPolicies = parsed?.network_policies;
+    const parsed = YAML.parse(wrapped) as PolicyDocument | null;
+    const candidate = parsed?.network_policies;
+    if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+      presetPolicies = candidate as Record<string, unknown>;
+    }
   } catch {
     presetPolicies = null;
   }
 
   // If YAML parsing failed or entries are not a mergeable object,
   // fall back to the text-based approach for backward compatibility.
-  if (!presetPolicies || typeof presetPolicies !== "object" || Array.isArray(presetPolicies)) {
+  if (!presetPolicies) {
     return textBasedMerge(normalizedCurrentPolicy, presetEntries);
   }
 
@@ -191,27 +211,29 @@ function mergePresetIntoPolicy(currentPolicy, presetEntries) {
   }
 
   // Parse the current policy as structured YAML
-  let current;
+  let current: PolicyDocument;
   try {
-    current = YAML.parse(normalizedCurrentPolicy);
+    const parsedCurrent = YAML.parse(normalizedCurrentPolicy);
+    if (!parsedCurrent || typeof parsedCurrent !== "object" || Array.isArray(parsedCurrent)) {
+      return textBasedMerge(normalizedCurrentPolicy, presetEntries);
+    }
+    current = parsedCurrent as PolicyDocument;
   } catch {
     return textBasedMerge(normalizedCurrentPolicy, presetEntries);
   }
-
-  if (!current || typeof current !== "object") current = {};
 
   // Structured merge: preset entries override existing on name collision.
   // Guard: network_policies may be an array in legacy policies — only
   // object-merge when both sides are plain objects.
   const existingNp = current.network_policies;
-  let mergedNp;
+  let mergedNp: Record<string, unknown>;
   if (existingNp && typeof existingNp === "object" && !Array.isArray(existingNp)) {
-    mergedNp = { ...existingNp, ...presetPolicies };
+    mergedNp = { ...(existingNp as Record<string, unknown>), ...presetPolicies };
   } else {
     mergedNp = presetPolicies;
   }
 
-  const output = { version: current.version || 1 };
+  const output: PolicyDocument = { version: typeof current.version === "number" ? current.version : 1 };
   for (const [key, val] of Object.entries(current)) {
     if (key !== "version" && key !== "network_policies") output[key] = val;
   }
@@ -219,9 +241,8 @@ function mergePresetIntoPolicy(currentPolicy, presetEntries) {
 
   return YAML.stringify(output);
 }
-function applyPreset(sandboxName, presetName, _options = {}) {
-  // Guard against truncated sandbox names — WSL can truncate hyphenated
-  // names during argument parsing, e.g. "my-assistant" → "m"
+
+function validateSandboxName(sandboxName: string): void {
   const isRfc1123Label = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(sandboxName);
   if (!sandboxName || sandboxName.length > 63 || !isRfc1123Label) {
     throw new Error(
@@ -229,6 +250,16 @@ function applyPreset(sandboxName, presetName, _options = {}) {
         `Names must be 1-63 chars, lowercase alphanumeric, with optional internal hyphens.`,
     );
   }
+}
+
+function applyPreset(
+  sandboxName: string,
+  presetName: string,
+  _options: ApplyPresetOptions = {},
+): boolean {
+  // Guard against truncated sandbox names — WSL can truncate hyphenated
+  // names during argument parsing, e.g. "my-assistant" → "m"
+  validateSandboxName(sandboxName);
 
   const presetContent = loadPreset(presetName);
   if (!presetContent) {
@@ -245,7 +276,8 @@ function applyPreset(sandboxName, presetName, _options = {}) {
   // Get current policy YAML from sandbox
   let rawPolicy = "";
   try {
-    rawPolicy = runCapture(buildPolicyGetCommand(sandboxName), { ignoreError: true });
+    const captured = runCapture(buildPolicyGetCommand(sandboxName), { ignoreError: true });
+    rawPolicy = typeof captured === "string" ? captured : "";
   } catch {
     /* ignored */
   }
@@ -281,7 +313,7 @@ function applyPreset(sandboxName, presetName, _options = {}) {
 
   const sandbox = registry.getSandbox(sandboxName);
   if (sandbox) {
-    const pols = sandbox.policies || [];
+    const pols = Array.isArray(sandbox.policies) ? [...sandbox.policies] : [];
     if (!pols.includes(presetName)) {
       pols.push(presetName);
     }
@@ -291,25 +323,28 @@ function applyPreset(sandboxName, presetName, _options = {}) {
   return true;
 }
 
-function getAppliedPresets(sandboxName) {
+function getAppliedPresets(sandboxName: string): string[] {
   const sandbox = registry.getSandbox(sandboxName);
-  return sandbox ? sandbox.policies || [] : [];
+  return sandbox && Array.isArray(sandbox.policies) ? sandbox.policies : [];
 }
 
-function selectFromList(items, { applied = [] } = {}) {
-  return new Promise((resolve) => {
+function selectFromList(
+  items: PresetInfo[],
+  { applied = [] }: { applied?: string[] } = {},
+): Promise<string | null> {
+  return new Promise<string | null>((resolve) => {
     process.stderr.write("\n  Available presets:\n");
-    items.forEach((item, i) => {
+    items.forEach((item: PresetInfo, i: number) => {
       const marker = applied.includes(item.name) ? "●" : "○";
       const description = item.description ? ` — ${item.description}` : "";
       process.stderr.write(`    ${i + 1}) ${marker} ${item.name}${description}\n`);
     });
     process.stderr.write("\n  ● applied, ○ not applied\n\n");
-    const defaultIdx = items.findIndex((item) => !applied.includes(item.name));
+    const defaultIdx = items.findIndex((item: PresetInfo) => !applied.includes(item.name));
     const defaultNum = defaultIdx >= 0 ? defaultIdx + 1 : null;
     const question = defaultNum ? `  Choose preset [${defaultNum}]: ` : "  Choose preset: ";
     const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
-    rl.question(question, (answer) => {
+    rl.question(question, (answer: string) => {
       rl.close();
       if (!process.stdin.isTTY) {
         if (typeof process.stdin.pause === "function") process.stdin.pause();
@@ -350,7 +385,7 @@ const PERMISSIVE_POLICY_PATH = path.join(
   "openclaw-sandbox-permissive.yaml",
 );
 
-function resolvePermissivePolicyPath(sandboxName) {
+function resolvePermissivePolicyPath(sandboxName: string): string {
   // Use agent-specific permissive policy if the sandbox has an agent with one.
   try {
     const sandbox = registry.getSandbox(sandboxName);
@@ -368,14 +403,8 @@ function resolvePermissivePolicyPath(sandboxName) {
   return PERMISSIVE_POLICY_PATH;
 }
 
-function applyPermissivePolicy(sandboxName) {
-  const isRfc1123Label = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(sandboxName);
-  if (!sandboxName || sandboxName.length > 63 || !isRfc1123Label) {
-    throw new Error(
-      `Invalid or truncated sandbox name: '${sandboxName}'. ` +
-        `Names must be 1-63 chars, lowercase alphanumeric, with optional internal hyphens.`,
-    );
-  }
+function applyPermissivePolicy(sandboxName: string): void {
+  validateSandboxName(sandboxName);
 
   const policyPath = resolvePermissivePolicyPath(sandboxName);
   if (!fs.existsSync(policyPath)) {
