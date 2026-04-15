@@ -2719,6 +2719,9 @@ async function createSandbox(
     // Additional credentials not in REMOTE_PROVIDER_CONFIG
     "BEDROCK_API_KEY",
     "DISCORD_BOT_TOKEN",
+    "HEYGEN_ACCESS_TOKEN",
+    "HEYGEN_API_KEY",
+    "HEYGEN_REFRESH_TOKEN",
     "SLACK_BOT_TOKEN",
     "SLACK_APP_TOKEN",
     "TELEGRAM_BOT_TOKEN",
@@ -3932,6 +3935,20 @@ function getSuggestedPolicyPresets({ enabledChannels = null, webSearchConfig = n
   maybeSuggestMessagingPreset("telegram", "TELEGRAM_BOT_TOKEN");
   maybeSuggestMessagingPreset("slack", "SLACK_BOT_TOKEN");
   maybeSuggestMessagingPreset("discord", "DISCORD_BOT_TOKEN");
+
+  if (
+    getCredential("HEYGEN_API_KEY") ||
+    process.env.HEYGEN_API_KEY ||
+    getCredential("HEYGEN_ACCESS_TOKEN") ||
+    process.env.HEYGEN_ACCESS_TOKEN ||
+    getCredential("HEYGEN_REFRESH_TOKEN") ||
+    process.env.HEYGEN_REFRESH_TOKEN
+  ) {
+    suggestions.push("heygen");
+    if (process.stdout.isTTY && !isNonInteractive() && process.env.CI !== "true") {
+      console.log("  Auto-detected: HeyGen credentials -> suggesting heygen preset");
+    }
+  }
 
   if (webSearchConfig) suggestions.push("brave");
 

@@ -168,6 +168,7 @@ Available presets:
 | `brew` | Homebrew (Linuxbrew) package manager |
 | `discord` | Discord webhook API |
 | `github` | GitHub and GitHub REST API |
+| `heygen` | HeyGen video API (`api.heygen.com`), OAuth token endpoints on `api2.heygen.com`, uploads and files |
 | `huggingface` | Hugging Face Hub (download-only) and inference router |
 | `jira` | Atlassian Jira API |
 | `npm` | npm and Yarn registries |

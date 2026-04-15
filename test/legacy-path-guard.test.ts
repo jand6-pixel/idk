@@ -24,7 +24,9 @@ function run(command: string, args: string[], cwd: string) {
 
 function initTempRepo(prefix: string): string {
   const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  run("git", ["init", "-b", "main"], repoDir);
+  // Portable default branch (git init -b requires Git 2.28+).
+  run("git", ["init"], repoDir);
+  run("git", ["symbolic-ref", "HEAD", "refs/heads/main"], repoDir);
   run("git", ["config", "user.name", "Test User"], repoDir);
   run("git", ["config", "user.email", "test@example.com"], repoDir);
   return repoDir;
