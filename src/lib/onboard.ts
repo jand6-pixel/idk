@@ -116,7 +116,6 @@ const BUILD_ENDPOINT_URL = "https://integrate.api.nvidia.com/v1";
 const OPENAI_ENDPOINT_URL = "https://api.openai.com/v1";
 const ANTHROPIC_ENDPOINT_URL = "https://api.anthropic.com";
 const GEMINI_ENDPOINT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/";
-const BRAVE_SEARCH_HELP_URL = "https://brave.com/search/api/";
 
 const REMOTE_PROVIDER_CONFIG = {
   build: {
@@ -764,10 +763,11 @@ function pruneStaleSandboxEntry(sandboxName) {
 }
 
 function buildSandboxConfigSyncScript(selectionConfig) {
-  // openclaw.json is immutable (root:root 444, Landlock read-only) — never
-  // write to it at runtime.  Model routing is handled by the host-side
-  // gateway (`openshell inference set` in Step 5), not from inside the
-  // sandbox.  We only write the NemoClaw selection config (~/.nemoclaw/).
+  // The live OpenClaw config now remains writable after onboarding so users
+  // can update dashboard, channel, and gateway settings from inside the
+  // sandbox. Model routing is still handled by the host-side gateway
+  // (`openshell inference set` in Step 5), so this sync script only writes
+  // NemoClaw's own selection config (~/.nemoclaw/).
   return `
 set -euo pipefail
 mkdir -p ~/.nemoclaw
@@ -800,7 +800,25 @@ function isAffirmativeAnswer(value) {
   );
 }
 
+function normalizePersistedWebSearchConfigValue(config) {
+  return webSearch.normalizePersistedWebSearchConfig(config);
+}
 
+function normalizeWebSearchConfigValue(config) {
+  return webSearch.normalizeWebSearchConfig(config);
+}
+
+function getWebSearchProviderMetadata(provider) {
+  return webSearch.getWebSearchProvider(provider);
+}
+
+function printWebSearchExposureWarning(provider) {
+  console.log("");
+  for (const line of webSearch.getWebSearchExposureWarningLines(provider)) {
+    console.log(`  ${line}`);
+  }
+  console.log("");
+}
 
 function validateBraveSearchApiKey(apiKey) {
   return runCurlProbe([
@@ -821,115 +839,254 @@ function validateBraveSearchApiKey(apiKey) {
   ]);
 }
 
-async function promptBraveSearchRecovery(validation) {
-  const recovery = classifyValidationFailure(validation);
-
-  if (recovery.kind === "credential") {
-    console.log("  Brave Search rejected that API key.");
-  } else if (recovery.kind === "transport") {
-    console.log(getTransportRecoveryMessage(validation));
-  } else {
-    console.log("  Brave Search validation did not succeed.");
-  }
-
-  const answer = (await prompt("  Type 'retry', 'skip', or 'exit' [retry]: ")).trim().toLowerCase();
-  if (answer === "skip") return "skip";
-  if (answer === "exit" || answer === "quit") {
-    exitOnboardFromPrompt();
-  }
-  return "retry";
+function validateGeminiSearchApiKey(apiKey) {
+  return probeOpenAiLikeEndpoint(
+    GEMINI_ENDPOINT_URL,
+    webSearch.DEFAULT_GEMINI_WEB_SEARCH_MODEL,
+    apiKey,
+  );
 }
 
-async function promptBraveSearchApiKey() {
+function validateTavilySearchApiKey(apiKey) {
+  return runCurlProbe([
+    "-sS",
+    "--compressed",
+    "-H",
+    "Content-Type: application/json",
+    "-H",
+    `Authorization: Bearer ${apiKey}`,
+    "-d",
+    JSON.stringify({
+      query: "ping",
+      max_results: 1,
+    }),
+    "https://api.tavily.com/search",
+  ]);
+}
+
+function validateWebSearchCredential(provider, apiKey) {
+  switch (provider) {
+    case "gemini":
+      return validateGeminiSearchApiKey(apiKey);
+    case "tavily":
+      return validateTavilySearchApiKey(apiKey);
+    case "brave":
+    default:
+      return validateBraveSearchApiKey(apiKey);
+  }
+}
+
+function getWebSearchValidationRecovery(validation) {
+  if (Array.isArray(validation?.failures)) {
+    return getProbeRecovery(validation);
+  }
+  return classifyValidationFailure(validation);
+}
+
+async function promptWebSearchRecovery(provider, validation) {
+  const { label } = getWebSearchProviderMetadata(provider);
+  const recovery = getWebSearchValidationRecovery(validation);
+
+  if (recovery.kind === "credential") {
+    console.log(`  ${label} rejected that API key.`);
+    const answer = (await prompt("  Type 'retry', 'back', or 'exit' [retry]: "))
+      .trim()
+      .toLowerCase();
+    if (answer === "back") return "back";
+    if (answer === "exit" || answer === "quit") {
+      exitOnboardFromPrompt();
+    }
+    return "credential";
+  } else if (recovery.kind === "transport") {
+    console.log(getTransportRecoveryMessage(recovery.failure || validation));
+    const answer = (await prompt("  Type 'retry', 'back', or 'exit' [retry]: "))
+      .trim()
+      .toLowerCase();
+    if (answer === "back") return "back";
+    if (answer === "exit" || answer === "quit") {
+      exitOnboardFromPrompt();
+    }
+    return "retry";
+  } else {
+    console.log(`  ${label} validation did not succeed.`);
+    const answer = (await prompt("  Type 'retry', 'back', or 'exit' [retry]: "))
+      .trim()
+      .toLowerCase();
+    if (answer === "back") return "back";
+    if (answer === "exit" || answer === "quit") {
+      exitOnboardFromPrompt();
+    }
+    return "credential";
+  }
+}
+
+async function promptWebSearchApiKey(provider) {
+  const { label, helpUrl } = getWebSearchProviderMetadata(provider);
   console.log("");
-  console.log(`  Get your Brave Search API key from: ${BRAVE_SEARCH_HELP_URL}`);
+  console.log(`  Get your ${label} API key from: ${helpUrl}`);
   console.log("");
 
   while (true) {
-    const key = normalizeCredentialValue(
-      await prompt("  Brave Search API key: ", { secret: true }),
-    );
+    const key = normalizeCredentialValue(await prompt(`  ${label} API key: `, { secret: true }));
     if (!key) {
-      console.error("  Brave Search API key is required.");
+      console.error(`  ${label} API key is required.`);
       continue;
     }
     return key;
   }
 }
 
-async function ensureValidatedBraveSearchCredential() {
-  let apiKey = getCredential(webSearch.BRAVE_API_KEY_ENV);
+async function ensureValidatedWebSearchCredential(provider) {
+  const { credentialEnv, label } = getWebSearchProviderMetadata(provider);
+  let apiKey = getCredential(credentialEnv);
   let usingSavedKey = Boolean(apiKey);
 
   while (true) {
     if (!apiKey) {
-      apiKey = await promptBraveSearchApiKey();
+      if (isNonInteractive()) {
+        console.error(`  ${credentialEnv} is required for ${label} in non-interactive mode.`);
+        return null;
+      }
+      apiKey = await promptWebSearchApiKey(provider);
       usingSavedKey = false;
     }
 
-    const validation = validateBraveSearchApiKey(apiKey);
+    const validation = validateWebSearchCredential(provider, apiKey);
     if (validation.ok) {
-      saveCredential(webSearch.BRAVE_API_KEY_ENV, apiKey);
-      process.env[webSearch.BRAVE_API_KEY_ENV] = apiKey;
+      saveCredential(credentialEnv, apiKey);
+      process.env[credentialEnv] = apiKey;
       return apiKey;
     }
 
     const prefix = usingSavedKey
-      ? "  Saved Brave Search API key validation failed."
-      : "  Brave Search API key validation failed.";
+      ? `  Saved ${label} API key validation failed.`
+      : `  ${label} API key validation failed.`;
     console.error(prefix);
     if (validation.message) {
       console.error(`  ${validation.message}`);
     }
+    if (isNonInteractive()) return null;
 
-    const action = await promptBraveSearchRecovery(validation);
-    if (action === "skip") {
-      console.log("  Skipping Brave Web Search setup.");
-      console.log("");
-      return null;
+    const action = await promptWebSearchRecovery(provider, validation);
+    if (action === "back") return null;
+    if (action === "credential") {
+      apiKey = null;
+      usingSavedKey = false;
     }
-
-    apiKey = null;
-    usingSavedKey = false;
   }
 }
 
+async function promptWebSearchProviderChoice() {
+  const providers = webSearch.listWebSearchProviders();
+
+  while (true) {
+    console.log("");
+    console.log("  Web search providers:");
+    providers.forEach((provider, index) => {
+      console.log(`    ${index + 1}) ${provider.label}`);
+    });
+    console.log(`    ${providers.length + 1}) Skip`);
+    console.log("");
+
+    const answer = (await prompt(`  Choose [${providers.length + 1}]: `)).trim().toLowerCase();
+    if (!answer || answer === String(providers.length + 1) || answer === "skip") {
+      return null;
+    }
+
+    const providerIndex = Number(answer);
+    if (
+      Number.isInteger(providerIndex) &&
+      providerIndex >= 1 &&
+      providerIndex <= providers.length
+    ) {
+      return providers[providerIndex - 1].provider;
+    }
+
+    const parsedProvider = webSearch.parseWebSearchProvider(answer);
+    if (parsedProvider) {
+      return parsedProvider;
+    }
+
+    console.error("  Invalid choice. Enter a number or provider name, or choose Skip.");
+  }
+}
+
+function resolveNonInteractiveWebSearchProvider() {
+  const configuredProvider = process.env[webSearch.WEB_SEARCH_PROVIDER_ENV];
+  if (configuredProvider) {
+    const parsedProvider = webSearch.parseWebSearchProvider(configuredProvider);
+    if (!parsedProvider) {
+      console.error(
+        `  ${webSearch.WEB_SEARCH_PROVIDER_ENV} must be one of: brave, gemini, tavily.`,
+      );
+      process.exit(1);
+    }
+    return parsedProvider;
+  }
+
+  for (const provider of webSearch.listWebSearchProviders()) {
+    if (normalizeCredentialValue(process.env[provider.credentialEnv])) {
+      return provider.provider;
+    }
+  }
+  return null;
+}
+
 async function configureWebSearch(existingConfig = null) {
-  if (existingConfig) {
-    return { fetchEnabled: true };
+  const normalizedExistingConfig = normalizeWebSearchConfigValue(existingConfig);
+  if (normalizedExistingConfig) {
+    return normalizedExistingConfig;
   }
 
   if (isNonInteractive()) {
-    const braveApiKey = normalizeCredentialValue(process.env[webSearch.BRAVE_API_KEY_ENV]);
-    if (!braveApiKey) {
+    const provider = resolveNonInteractiveWebSearchProvider();
+    if (!provider) {
       return null;
     }
-    note("  [non-interactive] Brave Web Search requested.");
-    const validation = validateBraveSearchApiKey(braveApiKey);
+    const { credentialEnv, label } = getWebSearchProviderMetadata(provider);
+    const apiKey = normalizeCredentialValue(process.env[credentialEnv]);
+    if (!apiKey) {
+      console.error(`  ${credentialEnv} is required for ${label} in non-interactive mode.`);
+      process.exit(1);
+    }
+    note(`  [non-interactive] ${label} requested.`);
+    printWebSearchExposureWarning(provider);
+    const validation = validateWebSearchCredential(provider, apiKey);
     if (!validation.ok) {
-      console.error("  Brave Search API key validation failed.");
+      console.error(`  ${label} API key validation failed.`);
       if (validation.message) {
         console.error(`  ${validation.message}`);
       }
       process.exit(1);
     }
-    saveCredential(webSearch.BRAVE_API_KEY_ENV, braveApiKey);
-    process.env[webSearch.BRAVE_API_KEY_ENV] = braveApiKey;
-    return { fetchEnabled: true };
+    saveCredential(credentialEnv, apiKey);
+    process.env[credentialEnv] = apiKey;
+    return { provider, fetchEnabled: true };
   }
-  const enableAnswer = await prompt("  Enable Brave Web Search? [y/N]: ");
+
+  const enableAnswer = await prompt("  Enable Web Search? [y/N]: ");
   if (!isAffirmativeAnswer(enableAnswer)) {
-    return null;
+    return { fetchEnabled: false };
   }
 
-  const braveApiKey = await ensureValidatedBraveSearchCredential();
-  if (!braveApiKey) {
-    return null;
-  }
+  while (true) {
+    const provider = await promptWebSearchProviderChoice();
+    if (!provider) {
+      return { fetchEnabled: false };
+    }
 
-  console.log("  ✓ Enabled Brave Web Search");
-  console.log("");
-  return { fetchEnabled: true };
+    printWebSearchExposureWarning(provider);
+    const apiKey = await ensureValidatedWebSearchCredential(provider);
+    if (!apiKey) {
+      console.log("  Returning to web search provider selection.");
+      console.log("");
+      continue;
+    }
+
+    console.log(`  ✓ Enabled ${getWebSearchProviderMetadata(provider).label}`);
+    console.log("");
+    return { provider, fetchEnabled: true };
+  }
 }
 
 function getSandboxInferenceConfig(model, provider = null, preferredInferenceApi = null) {
@@ -990,6 +1147,7 @@ function patchStagedDockerfile(
 ) {
   const { providerKey, primaryModelRef, inferenceBaseUrl, inferenceApi, inferenceCompat } =
     getSandboxInferenceConfig(model, provider, preferredInferenceApi);
+  const normalizedWebSearchConfig = normalizeWebSearchConfigValue(webSearchConfig);
   let dockerfile = fs.readFileSync(dockerfilePath, "utf8");
   dockerfile = dockerfile.replace(/^ARG NEMOCLAW_MODEL=.*$/m, `ARG NEMOCLAW_MODEL=${model}`);
   dockerfile = dockerfile.replace(
@@ -1039,7 +1197,14 @@ function patchStagedDockerfile(
   }
   dockerfile = dockerfile.replace(
     /^ARG NEMOCLAW_WEB_CONFIG_B64=.*$/m,
-    `ARG NEMOCLAW_WEB_CONFIG_B64=${webSearch.buildWebSearchDockerConfig(webSearchConfig)}`,
+    `ARG NEMOCLAW_WEB_CONFIG_B64=${webSearch.buildWebSearchDockerConfig(
+      normalizedWebSearchConfig,
+      normalizedWebSearchConfig
+        ? getCredential(
+            getWebSearchProviderMetadata(normalizedWebSearchConfig.provider).credentialEnv,
+          )
+        : null,
+    )}`,
   );
   // Onboard flow expects immediate dashboard access without device pairing,
   // so disable device auth for images built during onboard (see #1217).
@@ -2466,11 +2631,15 @@ async function createSandbox(
     },
   ].filter(({ envKey }) => !enabledEnvKeys || enabledEnvKeys.has(envKey));
 
-  if (webSearchConfig) {
+  const normalizedWebSearchConfig = normalizeWebSearchConfigValue(webSearchConfig);
+  if (normalizedWebSearchConfig) {
+    const { credentialEnv, provider } = getWebSearchProviderMetadata(
+      normalizedWebSearchConfig.provider,
+    );
     messagingTokenDefs.push({
-      name: `${sandboxName}-brave-search`,
-      envKey: webSearch.BRAVE_API_KEY_ENV,
-      token: getCredential(webSearch.BRAVE_API_KEY_ENV),
+      name: `${sandboxName}-${provider}-search`,
+      envKey: credentialEnv,
+      token: getCredential(credentialEnv),
     });
   }
   const hasMessagingTokens = messagingTokenDefs.some(({ token }) => !!token);
@@ -2612,12 +2781,19 @@ async function createSandbox(
   }
 
   console.log(`  Creating sandbox '${sandboxName}' (this takes a few minutes on first run)...`);
-  if (webSearchConfig && !getCredential(webSearch.BRAVE_API_KEY_ENV)) {
-    console.error("  Brave Search is enabled, but BRAVE_API_KEY is not available in this process.");
-    console.error(
-      "  Re-run with BRAVE_API_KEY set, or disable Brave Search before recreating the sandbox.",
+  if (normalizedWebSearchConfig) {
+    const { credentialEnv, label } = getWebSearchProviderMetadata(
+      normalizedWebSearchConfig.provider,
     );
-    process.exit(1);
+    if (!getCredential(credentialEnv)) {
+      console.error(
+        `  ${label} is enabled, but ${credentialEnv} is not available in this process.`,
+      );
+      console.error(
+        `  Re-run with ${credentialEnv} set, or disable ${label} before recreating the sandbox.`,
+      );
+      process.exit(1);
+    }
   }
   const tokensByEnvKey = Object.fromEntries(messagingTokenDefs.map(({ envKey, token }) => [envKey, token]));
   const activeMessagingChannels = [
@@ -3927,7 +4103,10 @@ function getSuggestedPolicyPresets({ enabledChannels = null, webSearchConfig = n
   maybeSuggestMessagingPreset("slack", "SLACK_BOT_TOKEN");
   maybeSuggestMessagingPreset("discord", "DISCORD_BOT_TOKEN");
 
-  if (webSearchConfig) suggestions.push("brave");
+  const normalizedWebSearchConfig = normalizeWebSearchConfigValue(webSearchConfig);
+  if (normalizedWebSearchConfig) {
+    suggestions.push(getWebSearchProviderMetadata(normalizedWebSearchConfig.provider).policyPreset);
+  }
 
   return suggestions;
 }
@@ -4531,8 +4710,7 @@ async function presetsCheckboxSelector(allPresets, initialSelected) {
 async function setupPoliciesWithSelection(sandboxName, options = {}) {
   const selectedPresets = Array.isArray(options.selectedPresets) ? options.selectedPresets : null;
   const onSelection = typeof options.onSelection === "function" ? options.onSelection : null;
-  const webSearchConfig = options.webSearchConfig || null;
-  const enabledChannels = Array.isArray(options.enabledChannels) ? options.enabledChannels : null;
+  const webSearchConfig = normalizeWebSearchConfigValue(options.webSearchConfig || null);
 
   step(8, 8, "Policy presets");
 
@@ -4561,7 +4739,10 @@ async function setupPoliciesWithSelection(sandboxName, options = {}) {
   // Seed suggestions from the tier's default preset names (for non-interactive path).
   const suggestions = tiers.resolveTierPresets(tierName).map((p) => p.name);
   // Allow credential-based overrides on top of the tier (additive only).
-  if (webSearchConfig && !suggestions.includes("brave")) suggestions.push("brave");
+  if (webSearchConfig) {
+    const webSearchPreset = getWebSearchProviderMetadata(webSearchConfig.provider).policyPreset;
+    if (!suggestions.includes(webSearchPreset)) suggestions.push(webSearchPreset);
+  }
 
   if (isNonInteractive()) {
     const policyMode = (process.env.NEMOCLAW_POLICY_MODE || "suggested").trim().toLowerCase();
@@ -5207,16 +5388,26 @@ async function onboard(opts = {}) {
       break;
     }
 
-    if (webSearchConfig) {
-      note("  [resume] Revalidating Brave Search configuration.");
-      const braveApiKey = await ensureValidatedBraveSearchCredential();
-      if (braveApiKey) {
-        webSearchConfig = { fetchEnabled: true };
+    const persistedWebSearchConfigRaw = normalizePersistedWebSearchConfigValue(webSearchConfig);
+    const persistedWebSearchConfig = normalizeWebSearchConfigValue(persistedWebSearchConfigRaw);
+    if (persistedWebSearchConfigRaw && persistedWebSearchConfigRaw.fetchEnabled === false) {
+      webSearchConfig = persistedWebSearchConfigRaw;
+      onboardSession.updateSession((current) => {
+        current.webSearchConfig = webSearchConfig;
+        return current;
+      });
+      note("  [resume] Keeping Web Search disabled.");
+    } else if (persistedWebSearchConfig) {
+      const { label } = getWebSearchProviderMetadata(persistedWebSearchConfig.provider);
+      note(`  [resume] Revalidating ${label} configuration.`);
+      const apiKey = await ensureValidatedWebSearchCredential(persistedWebSearchConfig.provider);
+      if (apiKey) {
+        webSearchConfig = persistedWebSearchConfig;
         onboardSession.updateSession((current) => {
           current.webSearchConfig = webSearchConfig;
           return current;
         });
-        note("  [resume] Reusing Brave Search configuration.");
+        note(`  [resume] Reusing ${label} configuration.`);
       } else {
         webSearchConfig = await configureWebSearch(null);
         onboardSession.updateSession((current) => {
