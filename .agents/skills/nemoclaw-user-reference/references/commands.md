@@ -349,6 +349,12 @@ Start optional host auxiliary services. This is the cloudflared tunnel when `clo
 $ nemoclaw start
 ```
 
+| Environment variable | Required | Description |
+|---|---|---|
+| `CLOUDFLARE_TUNNEL_TOKEN` | For named tunnel | Token from the Cloudflare Zero Trust dashboard. When set, uses a named tunnel instead of a random `*.trycloudflare.com` quick tunnel. The hostname is configured in the dashboard. |
+
+See Set Up a Cloudflare Tunnel (see the `nemoclaw-user-deploy-remote` skill) for full instructions on using a named tunnel with a custom domain.
+
 ### `nemoclaw stop`
 
 Stop host auxiliary services started by `nemoclaw start` (for example cloudflared).

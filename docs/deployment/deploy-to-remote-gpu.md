@@ -150,5 +150,6 @@ $ nemoclaw deploy <instance-name>
 ## Related Topics
 
 - [Set Up Telegram](set-up-telegram-bridge.md) to connect Telegram through OpenShell-managed channel messaging.
+- [Set Up a Cloudflare Tunnel](set-up-cloudflare-tunnel.md) to expose the remote dashboard on a stable custom domain.
 - [Monitor Sandbox Activity](../monitoring/monitor-sandbox-activity.md) for sandbox monitoring tools.
 - [Commands](../reference/commands.md) for the full `deploy` command reference.

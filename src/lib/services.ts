@@ -29,6 +29,12 @@ export interface ServiceOptions {
   repoDir?: string;
   /** Override PID directory (default: /tmp/nemoclaw-services-{sandbox}). */
   pidDir?: string;
+  /**
+   * Cloudflare named tunnel token from the Zero Trust dashboard.
+   * When set, cloudflared runs as a named tunnel (`cloudflared tunnel run --token TOKEN`)
+   * instead of a quick tunnel. Falls back to CLOUDFLARE_TUNNEL_TOKEN env var.
+   */
+  cloudflareTunnelToken?: string;
 }
 
 export interface ServiceStatus {
@@ -194,6 +200,50 @@ function stopService(pidDir: string, name: ServiceName): void {
 }
 
 // ---------------------------------------------------------------------------
+// Tunnel URL helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Extract the active tunnel URL from the cloudflared log.
+ *
+ * Named tunnels (CLOUDFLARE_TUNNEL_TOKEN) log the ingress config as a
+ * JSON-escaped string on a config= log line, e.g.:
+ *   config="{\"ingress\":[{\"hostname\":\"foo.com\",\"service\":\"http://localhost:18789\"}]}"
+ *
+ * Quick tunnels log a randomly-assigned *.trycloudflare.com URL.
+ */
+export function getTunnelUrl(pidDir: string, dashboardPort: number): string {
+  const logFile = join(pidDir, "cloudflared.log");
+  if (!existsSync(logFile)) return "";
+  const log = readFileSync(logFile, "utf-8");
+
+  // Named tunnel: find the ingress entry whose service targets dashboardPort,
+  // then extract its hostname.  Use lastIndexOf so that in multi-route tunnels
+  // we find the entry immediately before the matching service field.
+  const portStr = String(dashboardPort);
+  for (const line of log.split("\n")) {
+    // The log file contains literal \" sequences (backslash + double-quote).
+    // Template-literal \\" produces that two-char sequence in the JS string.
+    const serviceKey = `\\"service\\":\\"http://localhost:${portStr}`;
+    const sIdx = line.indexOf(serviceKey);
+    if (sIdx === -1) continue;
+    const prefix = line.slice(0, sIdx);
+    const hostnameKey = `\\"hostname\\":\\"`;
+    const hIdx = prefix.lastIndexOf(hostnameKey);
+    if (hIdx === -1) continue;
+    const afterHostname = prefix.slice(hIdx + hostnameKey.length);
+    const endIdx = afterHostname.indexOf(`\\"`);
+    if (endIdx === -1) continue;
+    const hostname = afterHostname.slice(0, endIdx);
+    if (hostname) return `https://${hostname}`;
+  }
+
+  // Quick tunnel
+  const quick = /https:\/\/[a-z0-9-]*\.trycloudflare\.com/.exec(log);
+  return quick ? quick[0] : "";
+}
+
+// ---------------------------------------------------------------------------
 // Actions
 // ---------------------------------------------------------------------------
 
@@ -230,12 +280,11 @@ export function showStatus(opts: ServiceOptions = {}): void {
   console.log("");
 
   // Only show tunnel URL if cloudflared is actually running
-  const logFile = join(pidDir, "cloudflared.log");
-  if (isRunning(pidDir, "cloudflared") && existsSync(logFile)) {
-    const log = readFileSync(logFile, "utf-8");
-    const match = /https:\/\/[a-z0-9-]*\.trycloudflare\.com/.exec(log);
-    if (match) {
-      info(`Public URL: ${match[0]}`);
+  if (isRunning(pidDir, "cloudflared")) {
+    const dashboardPort = opts.dashboardPort ?? (Number(process.env.DASHBOARD_PORT) || 18789);
+    const url = getTunnelUrl(pidDir, dashboardPort);
+    if (url) {
+      info(`Public URL: ${url}`);
     }
   }
 }
@@ -258,29 +307,40 @@ export async function startAll(opts: ServiceOptions = {}): Promise<void> {
   // No host-side bridge processes are needed. See: PR #1081.
 
   // cloudflared tunnel
+  const tunnelToken =
+    opts.cloudflareTunnelToken ?? process.env.CLOUDFLARE_TUNNEL_TOKEN ?? "";
+
   try {
     execSync("command -v cloudflared", {
       stdio: ["ignore", "ignore", "ignore"],
     });
-    startService(pidDir, "cloudflared", "cloudflared", [
-      "tunnel",
-      "--url",
-      `http://localhost:${String(dashboardPort)}`,
-    ]);
+    if (tunnelToken) {
+      // Named tunnel — routes and hostname are configured in the Cloudflare
+      // Zero Trust dashboard; no local --url flag needed.
+      startService(pidDir, "cloudflared", "cloudflared", [
+        "tunnel",
+        "run",
+        "--token",
+        tunnelToken,
+      ]);
+    } else {
+      // Quick tunnel — assigns a random *.trycloudflare.com URL.
+      startService(pidDir, "cloudflared", "cloudflared", [
+        "tunnel",
+        "--url",
+        `http://localhost:${String(dashboardPort)}`,
+      ]);
+    }
   } catch {
     warn("cloudflared not found — no public URL. Install cloudflared manually if you need one.");
   }
 
-  // Wait for cloudflared URL
+  // Wait for cloudflared URL (works for both named and quick tunnels)
   if (isRunning(pidDir, "cloudflared")) {
     info("Waiting for tunnel URL...");
-    const logFile = join(pidDir, "cloudflared.log");
     for (let i = 0; i < 15; i++) {
-      if (existsSync(logFile)) {
-        const log = readFileSync(logFile, "utf-8");
-        if (/https:\/\/[a-z0-9-]*\.trycloudflare\.com/.test(log)) {
-          break;
-        }
+      if (getTunnelUrl(pidDir, dashboardPort)) {
+        break;
       }
       await new Promise((resolve) => {
         setTimeout(resolve, 1000);
@@ -294,15 +354,9 @@ export async function startAll(opts: ServiceOptions = {}): Promise<void> {
   console.log("  │  NemoClaw Services                                  │");
   console.log("  │                                                     │");
 
-  let tunnelUrl = "";
-  const cfLogFile = join(pidDir, "cloudflared.log");
-  if (isRunning(pidDir, "cloudflared") && existsSync(cfLogFile)) {
-    const log = readFileSync(cfLogFile, "utf-8");
-    const match = /https:\/\/[a-z0-9-]*\.trycloudflare\.com/.exec(log);
-    if (match) {
-      tunnelUrl = match[0];
-    }
-  }
+  const tunnelUrl = isRunning(pidDir, "cloudflared")
+    ? getTunnelUrl(pidDir, dashboardPort)
+    : "";
 
   if (tunnelUrl) {
     console.log(`  │  Public URL:  ${tunnelUrl.padEnd(40)}│`);

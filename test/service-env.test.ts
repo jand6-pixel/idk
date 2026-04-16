@@ -11,22 +11,92 @@ import { resolveOpenshell } from "../dist/lib/resolve-openshell";
 import { parseAllowedChatIds, isChatAllowed } from "../dist/lib/chat-filter.js";
 
 describe("service environment", () => {
-  describe("start-services behavior", () => {
-    const scriptPath = join(import.meta.dirname, "../scripts/start-services.sh");
+  const scriptPath = join(import.meta.dirname, "../scripts/start-services.sh");
 
+  describe("start-services behavior", () => {
     it("starts without messaging-related warnings", () => {
       const workspace = mkdtempSync(join(tmpdir(), "nemoclaw-services-no-key-"));
-      const result = execFileSync("bash", [scriptPath], {
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          SANDBOX_NAME: "test-box",
-          TMPDIR: workspace,
-        },
-      });
+      // Prepend a no-op cloudflared shim so the script's cloudflared check
+      // finds something but the process exits immediately — avoiding the 15-second
+      // tunnel wait loop on machines that have cloudflared installed.
+      const shimDir = mkdtempSync(join(tmpdir(), "nemoclaw-shim-"));
+      try {
+        // Output a trycloudflare URL so get_tunnel_url() finds it immediately
+        // if the wait loop runs, regardless of whether the process is still alive.
+        writeFileSync(
+          join(shimDir, "cloudflared"),
+          "#!/bin/sh\necho 'https://test-shim.trycloudflare.com'\nexit 0\n",
+          { mode: 0o755 },
+        );
+        const result = execFileSync("bash", [scriptPath], {
+          encoding: "utf-8",
+          env: {
+            ...process.env,
+            PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+            SANDBOX_NAME: "test-box",
+            TMPDIR: workspace,
+          },
+        });
+        // Messaging channels are now native to OpenClaw inside the sandbox
+        expect(result).toContain("Messaging:   via OpenClaw native channels");
+      } finally {
+        execFileSync("rm", ["-rf", shimDir]);
+      }
+    });
 
-      // Messaging channels are now native to OpenClaw inside the sandbox
-      expect(result).toContain("Messaging:   via OpenClaw native channels");
+    it("do_start calls cloudflared with named tunnel args when CLOUDFLARE_TUNNEL_TOKEN is set", () => {
+      const sandboxName = `test-named-${process.pid}`;
+      const pidDir = `/tmp/nemoclaw-services-${sandboxName}`;
+      const shimDir = mkdtempSync(join(tmpdir(), "nemoclaw-shim-named-"));
+      try {
+        // Shim records its argv in the log (stdout is redirected there by start_service
+        // via nohup). Emits a trycloudflare URL so the wait loop exits immediately.
+        writeFileSync(
+          join(shimDir, "cloudflared"),
+          `#!/bin/sh\necho "called-with: $*"\necho 'https://test-named.trycloudflare.com'\nexit 0\n`,
+          { mode: 0o755 },
+        );
+        execFileSync("bash", [scriptPath], {
+          encoding: "utf-8",
+          env: {
+            ...process.env,
+            PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+            SANDBOX_NAME: sandboxName,
+            CLOUDFLARE_TUNNEL_TOKEN: "eyJtest-token",
+          },
+        });
+        const log = readFileSync(join(pidDir, "cloudflared.log"), "utf-8");
+        expect(log).toContain("called-with: tunnel run --token eyJtest-token");
+      } finally {
+        execFileSync("rm", ["-rf", shimDir, pidDir]);
+      }
+    });
+
+    it("do_start calls cloudflared with quick tunnel args when CLOUDFLARE_TUNNEL_TOKEN is unset", () => {
+      const sandboxName = `test-quick-${process.pid}`;
+      const pidDir = `/tmp/nemoclaw-services-${sandboxName}`;
+      const shimDir = mkdtempSync(join(tmpdir(), "nemoclaw-shim-quick-"));
+      try {
+        writeFileSync(
+          join(shimDir, "cloudflared"),
+          `#!/bin/sh\necho "called-with: $*"\necho 'https://test-quick.trycloudflare.com'\nexit 0\n`,
+          { mode: 0o755 },
+        );
+        const env = { ...process.env };
+        delete env.CLOUDFLARE_TUNNEL_TOKEN;
+        execFileSync("bash", [scriptPath], {
+          encoding: "utf-8",
+          env: {
+            ...env,
+            PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+            SANDBOX_NAME: sandboxName,
+          },
+        });
+        const log = readFileSync(join(pidDir, "cloudflared.log"), "utf-8");
+        expect(log).toContain("called-with: tunnel --url http://localhost:18789");
+      } finally {
+        execFileSync("rm", ["-rf", shimDir, pidDir]);
+      }
     });
   });
 
@@ -96,6 +166,99 @@ describe("service environment", () => {
           checkExecutable: () => false,
         }),
       ).toBe(null);
+    });
+  });
+
+  describe("CLOUDFLARE_TUNNEL_TOKEN", () => {
+    const getTokenLine = `CLOUDFLARE_TUNNEL_TOKEN="\${CLOUDFLARE_TUNNEL_TOKEN:-}"`;
+
+    it("CLOUDFLARE_TUNNEL_TOKEN defaults to empty when unset", () => {
+      const env = { ...process.env };
+      delete env.CLOUDFLARE_TUNNEL_TOKEN;
+      const result = execSync(`bash -c '${getTokenLine}; echo "$CLOUDFLARE_TUNNEL_TOKEN"'`, {
+        encoding: "utf-8",
+        env,
+      }).trim();
+      expect(result).toBe("");
+    });
+
+    it("CLOUDFLARE_TUNNEL_TOKEN is preserved when set", () => {
+      const result = execSync(`bash -c '${getTokenLine}; echo "$CLOUDFLARE_TUNNEL_TOKEN"'`, {
+        encoding: "utf-8",
+        env: { ...process.env, CLOUDFLARE_TUNNEL_TOKEN: "eyJtest" },
+      }).trim();
+      expect(result).toBe("eyJtest");
+    });
+
+    it("get_tunnel_url returns empty when no log file", () => {
+      const piddir = mkdtempSync(join(tmpdir(), "test-nonexistent-"));
+      try {
+        const result = execSync(
+          `bash -c 'source "${scriptPath}"; PIDDIR="${piddir}"; get_tunnel_url'`,
+          { encoding: "utf-8" },
+        ).trim();
+        expect(result).toBe("");
+      } finally {
+        execFileSync("rm", ["-rf", piddir]);
+      }
+    });
+
+    it("get_tunnel_url parses hostname from named tunnel JSON config log line", () => {
+      const piddir = mkdtempSync(join(tmpdir(), "test-named-"));
+      try {
+        // cloudflared logs named-tunnel ingress as JSON-escaped config= value:
+        //   config="{\"ingress\":[{\"hostname\":\"...\",\"service\":\"http://localhost:PORT\"}]}"
+        writeFileSync(
+          join(piddir, "cloudflared.log"),
+          `2026-01-01T00:00:00Z INF Tunnel registered config="{\\"ingress\\":[{\\"hostname\\":\\"agent.mycompany.com\\",\\"service\\":\\"http://localhost:18789\\"}]}"\n`,
+        );
+        const result = execSync(
+          `bash -c 'source "${scriptPath}"; PIDDIR="${piddir}"; get_tunnel_url'`,
+          { encoding: "utf-8" },
+        ).trim();
+        expect(result).toBe("https://agent.mycompany.com");
+      } finally {
+        execFileSync("rm", ["-rf", piddir]);
+      }
+    });
+
+    it("get_tunnel_url parses hostname when cloudflared emits a space after the comma", () => {
+      const piddir = mkdtempSync(join(tmpdir(), "test-named-space-"));
+      try {
+        // Real cloudflared output uses pretty-printed JSON with a space after each comma:
+        //   config="{\"ingress\":[{\"hostname\":\"...\", \"service\":\"http://localhost:PORT\"}]}"
+        //                                                           ^ space here
+        writeFileSync(
+          join(piddir, "cloudflared.log"),
+          `2026-01-01T00:00:00Z INF Updated to new configuration config="{\\"ingress\\":[{\\"hostname\\":\\"agent.mycompany.com\\", \\"service\\":\\"http://localhost:18789\\"}]}" version=1\n`,
+        );
+        const result = execSync(
+          `bash -c 'source "${scriptPath}"; PIDDIR="${piddir}"; get_tunnel_url'`,
+          { encoding: "utf-8" },
+        ).trim();
+        expect(result).toBe("https://agent.mycompany.com");
+      } finally {
+        execFileSync("rm", ["-rf", piddir]);
+      }
+    });
+
+    it("get_tunnel_url picks correct hostname in multi-route named tunnel log", () => {
+      const piddir = mkdtempSync(join(tmpdir(), "test-multiroute-"));
+      try {
+        // Multi-route tunnel: only the ingress entry matching DASHBOARD_PORT should be used.
+        // Uses real cloudflared format with spaces after commas.
+        writeFileSync(
+          join(piddir, "cloudflared.log"),
+          `2026-01-01T00:00:00Z INF Updated to new configuration config="{\\"ingress\\":[{\\"hostname\\":\\"other.example.com\\", \\"service\\":\\"http://localhost:9999\\"}, {\\"hostname\\":\\"agent.mycompany.com\\", \\"service\\":\\"http://localhost:18789\\"}]}" version=1\n`,
+        );
+        const result = execSync(
+          `bash -c 'source "${scriptPath}"; PIDDIR="${piddir}"; get_tunnel_url'`,
+          { encoding: "utf-8" },
+        ).trim();
+        expect(result).toBe("https://agent.mycompany.com");
+      } finally {
+        execFileSync("rm", ["-rf", piddir]);
+      }
     });
   });
 

@@ -103,6 +103,14 @@ describe("CLI dispatch", () => {
       ].join("\n"),
       { mode: 0o755 },
     );
+    // Shim cloudflared so the 15-second wait loop exits immediately on
+    // machines where the real cloudflared binary is installed.
+    // Outputting a trycloudflare URL ensures getTunnelUrl() finds it at once.
+    fs.writeFileSync(
+      path.join(localBin, "cloudflared"),
+      "#!/bin/sh\necho 'https://test-shim.trycloudflare.com'\nexit 0\n",
+      { mode: 0o755 },
+    );
 
     const r = runWithEnv("start", {
       HOME: home,

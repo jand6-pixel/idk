@@ -89,6 +89,7 @@ $ nemoclaw start
 
 ## Related Topics
 
+- [Set Up a Cloudflare Tunnel](set-up-cloudflare-tunnel.md) to expose the dashboard on a stable custom domain.
 - [Deploy NemoClaw to a Remote GPU Instance](deploy-to-remote-gpu.md) for remote deployment with messaging.
 - [Architecture](../reference/architecture.md) for how providers, the gateway, and the sandbox fit together.
 - [Commands](../reference/commands.md) for `start`, `stop`, and `status`.
