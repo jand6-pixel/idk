@@ -561,17 +561,36 @@ write_auth_profile() {
     return
   fi
 
+  # Read the provider key from openclaw.json so the auth profile matches
+  # the provider key used in the model config. Hardcoding 'nvidia' breaks
+  # when getSandboxInferenceConfig() maps nvidia-prod/nvidia-nim to
+  # 'inference'. See: https://github.com/NVIDIA/NemoClaw/issues/1332
   python3 - <<'PYAUTH'
 import json
 import os
+
+# Resolve provider key from openclaw.json — must match the key in
+# config.models.providers so OpenClaw can find the credentials.
+provider_key = 'inference'  # safe default matching getSandboxInferenceConfig
+config_path = os.path.expanduser('~/.openclaw/openclaw.json')
+try:
+    with open(config_path) as f:
+        config = json.load(f)
+    providers = config.get('models', {}).get('providers', {})
+    keys = list(providers.keys())
+    if keys:
+        provider_key = keys[0]
+except Exception:
+    pass  # fall through to default
+
 path = os.path.expanduser('~/.openclaw/agents/main/agent/auth-profiles.json')
 os.makedirs(os.path.dirname(path), exist_ok=True)
 json.dump({
-    'nvidia:manual': {
+    f'{provider_key}:manual': {
         'type': 'api_key',
-        'provider': 'nvidia',
+        'provider': provider_key,
         'keyRef': {'source': 'env', 'id': 'NVIDIA_API_KEY'},
-        'profileId': 'nvidia:manual',
+        'profileId': f'{provider_key}:manual',
     }
 }, open(path, 'w'))
 os.chmod(path, 0o600)
