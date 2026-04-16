@@ -209,12 +209,12 @@ verify_config_integrity() {
 
 apply_model_override() {
   # Any of these env vars trigger a config patch
-  [ -n "${NEMOCLAW_MODEL_OVERRIDE:-}" ] \
-    || [ -n "${NEMOCLAW_INFERENCE_API_OVERRIDE:-}" ] \
-    || [ -n "${NEMOCLAW_CONTEXT_WINDOW:-}" ] \
-    || [ -n "${NEMOCLAW_MAX_TOKENS:-}" ] \
-    || [ -n "${NEMOCLAW_REASONING:-}" ] \
-    || return 0
+  [ -n "${NEMOCLAW_MODEL_OVERRIDE:-}" ] ||
+    [ -n "${NEMOCLAW_INFERENCE_API_OVERRIDE:-}" ] ||
+    [ -n "${NEMOCLAW_CONTEXT_WINDOW:-}" ] ||
+    [ -n "${NEMOCLAW_MAX_TOKENS:-}" ] ||
+    [ -n "${NEMOCLAW_REASONING:-}" ] ||
+    return 0
 
   # SECURITY: Only root can write to /sandbox/.openclaw (root:root 444).
   # In non-root mode the sandbox user cannot modify the config.
@@ -834,25 +834,25 @@ if [ "$(id -u)" -ne 0 ]; then
       current="$(readlink -f "$link_path" 2>/dev/null || true)"
       expected="$(readlink -f "$target" 2>/dev/null || true)"
       [ "$current" != "$expected" ] || return 0
-      ln -snf "$target" "$link_path" 2>/dev/null \
-        && echo "[setup] repaired identity symlink" >&2 \
-        || echo "[setup] could not repair identity symlink" >&2
+      ln -snf "$target" "$link_path" 2>/dev/null &&
+        echo "[setup] repaired identity symlink" >&2 ||
+        echo "[setup] could not repair identity symlink" >&2
       return 0
     fi
 
     # Nothing exists yet — create the symlink.
     if [ ! -e "$link_path" ]; then
-      ln -snf "$target" "$link_path" 2>/dev/null \
-        && echo "[setup] created identity symlink" >&2 \
-        || echo "[setup] could not create identity symlink" >&2
+      ln -snf "$target" "$link_path" 2>/dev/null &&
+        echo "[setup] created identity symlink" >&2 ||
+        echo "[setup] could not create identity symlink" >&2
       return 0
     fi
 
     # A non-symlink entry exists — back it up, then replace.
     local backup
     backup="${link_path}.bak.$(date +%s)"
-    if mv "$link_path" "$backup" 2>/dev/null \
-      && ln -snf "$target" "$link_path" 2>/dev/null; then
+    if mv "$link_path" "$backup" 2>/dev/null &&
+      ln -snf "$target" "$link_path" 2>/dev/null; then
       echo "[setup] replaced non-symlink identity path (backup: ${backup})" >&2
     else
       echo "[setup] could not replace ${link_path}; writes may fail" >&2
@@ -868,9 +868,9 @@ if [ "$(id -u)" -ne 0 ]; then
       mkdir -p "${data_dir}/${sub}" 2>/dev/null || true
     done
     if find "$data_dir" ! -uid "$(id -u)" -print -quit 2>/dev/null | grep -q .; then
-      chown -R "$(id -u):$(id -g)" "$data_dir" 2>/dev/null \
-        && echo "[setup] fixed ownership on ${data_dir}" >&2 \
-        || echo "[setup] could not fix ownership on ${data_dir}; writes may fail" >&2
+      chown -R "$(id -u):$(id -g)" "$data_dir" 2>/dev/null &&
+        echo "[setup] fixed ownership on ${data_dir}" >&2 ||
+        echo "[setup] could not fix ownership on ${data_dir}; writes may fail" >&2
     fi
     ensure_identity_symlink "$data_dir" "$openclaw_dir"
   }
@@ -884,15 +884,19 @@ if [ "$(id -u)" -ne 0 ]; then
 
   # In non-root mode, detach gateway stdout/stderr from the sandbox-create
   # stream so openshell sandbox create can return once the container is ready.
-  touch /tmp/gateway.log
-  chmod 600 /tmp/gateway.log
+  touch /var/log/nemoclaw/gateway.log 2>/dev/null || touch /tmp/gateway.log
+  GATEWAY_LOG="$([ -w /var/log/nemoclaw/gateway.log ] && echo /var/log/nemoclaw/gateway.log || echo /tmp/gateway.log)"
+  if [ "$GATEWAY_LOG" = "/tmp/gateway.log" ]; then
+    echo "[SECURITY WARNING] /var/log/nemoclaw not writable — gateway log in /tmp (sandbox-writable, weaker isolation)" >&2
+  fi
+  chmod 600 "$GATEWAY_LOG"
 
   # Separate log for auto-pair in non-root mode as well.
   touch /tmp/auto-pair.log
   chmod 600 /tmp/auto-pair.log
 
   # Start gateway in background, auto-pair, then wait
-  nohup "$OPENCLAW" gateway run >/tmp/gateway.log 2>&1 &
+  nohup "$OPENCLAW" gateway run >"$GATEWAY_LOG" 2>&1 &
   GATEWAY_PID=$!
   echo "[gateway] openclaw gateway launched (pid $GATEWAY_PID)" >&2
   trap cleanup SIGTERM SIGINT
@@ -927,9 +931,10 @@ if [ ${#NEMOCLAW_CMD[@]} -gt 0 ]; then
 fi
 
 # SECURITY: Protect gateway log from sandbox user tampering
-touch /tmp/gateway.log
-chown gateway:gateway /tmp/gateway.log
-chmod 600 /tmp/gateway.log
+mkdir -p /var/log/nemoclaw
+touch /var/log/nemoclaw/gateway.log
+chown gateway:gateway /var/log/nemoclaw/gateway.log
+chmod 600 /var/log/nemoclaw/gateway.log
 
 # Separate log for auto-pair so sandbox user can write to it
 touch /tmp/auto-pair.log
@@ -951,10 +956,22 @@ harden_openclaw_symlinks
 # SECURITY: The sandbox user cannot kill this process because it runs
 # under a different UID. The fake-HOME attack no longer works because
 # the agent cannot restart the gateway with a tampered config.
-nohup gosu gateway "$OPENCLAW" gateway run >/tmp/gateway.log 2>&1 &
+nohup gosu gateway "$OPENCLAW" gateway run >/var/log/nemoclaw/gateway.log 2>&1 &
 GATEWAY_PID=$!
 echo "[gateway] openclaw gateway launched as 'gateway' user (pid $GATEWAY_PID)" >&2
 trap cleanup SIGTERM SIGINT
+
+# Initialize the audit trail with a gateway_start event.
+# Fail-fast: if the initial audit event cannot be written, the gateway should
+# not start without its expected compliance trail.
+if ! PYTHONPATH=/opt/nemoclaw-blueprint python3 -c "
+from orchestrator.audit import append_event
+append_event('/var/log/nemoclaw/audit.jsonl', {'action': 'gateway_start', 'pid': $GATEWAY_PID})
+" 2>/dev/null; then
+  echo "[SECURITY] Failed to write initial audit event — stopping gateway to preserve compliance guarantees" >&2
+  kill "$GATEWAY_PID" 2>/dev/null || true
+  exit 1
+fi
 
 start_auto_pair
 print_dashboard_urls
