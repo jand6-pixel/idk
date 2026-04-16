@@ -11,6 +11,7 @@
  * time.
  */
 
+import { renderBox } from "./banner.js";
 import { handleSlashCommand } from "./commands/slash.js";
 import {
   describeOnboardEndpoint,
@@ -317,14 +318,16 @@ export default function register(api: OpenClawPluginApi): void {
     );
   }
 
+  const lines: (string | null)[] = [
+    "  NemoClaw registered",
+    null,
+    "  Endpoint:  " + bannerEndpoint,
+    "  Provider:  " + bannerProvider,
+    "  Model:     " + bannerModel,
+    "  Slash:     /nemoclaw",
+  ];
+
   api.logger.info("");
-  api.logger.info("  ┌─────────────────────────────────────────────────────┐");
-  api.logger.info("  │  NemoClaw registered                                │");
-  api.logger.info("  │                                                     │");
-  api.logger.info(`  │  Endpoint:  ${bannerEndpoint.padEnd(40)}│`);
-  api.logger.info(`  │  Provider:  ${bannerProvider.padEnd(40)}│`);
-  api.logger.info(`  │  Model:     ${bannerModel.padEnd(40)}│`);
-  api.logger.info("  │  Slash:     /nemoclaw                               │");
-  api.logger.info("  └─────────────────────────────────────────────────────┘");
+  for (const line of renderBox(lines)) api.logger.info(line);
   api.logger.info("");
 }

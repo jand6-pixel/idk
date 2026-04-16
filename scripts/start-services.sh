@@ -144,24 +144,51 @@ do_start() {
   fi
 
   # Print banner
-  echo ""
-  echo "  ┌─────────────────────────────────────────────────────┐"
-  echo "  │  NemoClaw Services                                  │"
-  echo "  │                                                     │"
-
   local tunnel_url=""
   if [ -f "$PIDDIR/cloudflared.log" ]; then
     tunnel_url="$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' "$PIDDIR/cloudflared.log" 2>/dev/null | head -1 || true)"
   fi
 
+  # Compute box inner width: max(minInner, longest_content + 2), capped at terminal width - 4.
+  # The -4 accounts for the two-space indent and the │ border on each side.
+  local url_label="  Public URL:  "
+  local messaging_text="  Messaging:   via OpenClaw native channels (if configured)"
+  local footer_text="  Run 'openshell term' to monitor egress approvals"
+  local title_text="  NemoClaw Services"
+
+  local min_inner=53
+  local inner=$min_inner
+
+  local messaging_inner=$(( ${#messaging_text} + 2 ))
+  [ "$messaging_inner" -gt "$inner" ] && inner=$messaging_inner
+
+  local footer_inner=$(( ${#footer_text} + 2 ))
+  [ "$footer_inner" -gt "$inner" ] && inner=$footer_inner
+
   if [ -n "$tunnel_url" ]; then
-    printf "  │  Public URL:  %-40s│\n" "$tunnel_url"
+    local url_inner=$(( ${#url_label} + ${#tunnel_url} + 2 ))
+    [ "$url_inner" -gt "$inner" ] && inner=$url_inner
   fi
 
-  echo "  │  Messaging:   via OpenClaw native channels (if configured) │"
-  echo "  │                                                     │"
-  echo "  │  Run 'openshell term' to monitor egress approvals   │"
-  echo "  └─────────────────────────────────────────────────────┘"
+  local term_cols="${COLUMNS:-80}"
+  local max_inner=$(( term_cols - 4 ))
+  [ "$max_inner" -lt 56 ] && max_inner=56  # match TypeScript floor of Math.max(60, cols) - 4
+  [ "$inner" -gt "$max_inner" ] && inner=$max_inner
+
+  local h_bar
+  h_bar=$(awk -v n="$inner" 'BEGIN { for (i = 0; i < n; i++) printf "─" }')
+
+  echo ""
+  printf "  ┌%s┐\n" "$h_bar"
+  printf "  │%s%-*s│\n" "$title_text" $((inner - ${#title_text})) ""
+  printf "  │%-*s│\n" "$inner" ""
+  if [ -n "$tunnel_url" ]; then
+    printf "  │%s%s%-*s│\n" "$url_label" "$tunnel_url" $((inner - ${#url_label} - ${#tunnel_url})) ""
+  fi
+  printf "  │%s%-*s│\n" "$messaging_text" $((inner - ${#messaging_text})) ""
+  printf "  │%-*s│\n" "$inner" ""
+  printf "  │%s%-*s│\n" "$footer_text" $((inner - ${#footer_text})) ""
+  printf "  └%s┘\n" "$h_bar"
   echo ""
 }
 
