@@ -458,6 +458,17 @@ function createTarball(collectDir: string, output: string): void {
   info("Attach this file to your GitHub issue.");
 }
 
+export function getDebugCompletionMessages(output?: string): string[] {
+  if (output) {
+    return ["Done. Tarball is ready to attach to your issue."];
+  }
+
+  return [
+    "Done. If filing a bug, run with --output and attach the tarball to your issue:",
+    "  nemoclaw debug --output /tmp/nemoclaw-debug.tar.gz",
+  ];
+}
+
 // ---------------------------------------------------------------------------
 // Main entry point
 // ---------------------------------------------------------------------------
@@ -504,8 +515,9 @@ export function runDebug(opts: DebugOptions = {}): void {
     }
 
     console.log("");
-    info("Done. If filing a bug, run with --output and attach the tarball to your issue:");
-    info("  nemoclaw debug --output /tmp/nemoclaw-debug.tar.gz");
+    for (const message of getDebugCompletionMessages(output)) {
+      info(message);
+    }
   } finally {
     rmSync(collectDir, { recursive: true, force: true });
   }
