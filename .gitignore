@@ -15,6 +15,7 @@ desktop.ini
 Thumbs.db
 
 # Project-specific
+.claude/profiles/
 .nemoclaw-maintainer/
 draft_newsletter_*
 research/
@@ -46,3 +47,6 @@ secrets.json
 secrets.yaml
 service-account*.json
 token.json
+
+# Nix
+/result
