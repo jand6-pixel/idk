@@ -13,13 +13,15 @@ describe("sandboxName shell quoting in onboard.js", () => {
     "utf-8",
   );
 
-  it("quotes sandboxName in openshell sandbox exec command", () => {
-    expect(src).toMatch(/openshell sandbox exec \$\{shellQuote\(sandboxName\)\}/);
+  it("routes openshell sandbox exec through an argv array instead of shell interpolation", () => {
+    expect(src).toMatch(
+      /\[openshellBin, "sandbox", "exec", sandboxName, "curl", "-sf", `http:\/\/localhost:\$\{DASHBOARD_PORT\}\//,
+    );
   });
 
-  it("quotes sandboxName in setup-dns-proxy.sh command", () => {
+  it("routes setup-dns-proxy.sh through an argv array instead of shell interpolation", () => {
     expect(src).toMatch(
-      /setup-dns-proxy\.sh.*\$\{shellQuote\(GATEWAY_NAME\)\}.*\$\{shellQuote\(sandboxName\)\}/,
+      /run\(\s*\["bash", path\.join\(SCRIPTS, "setup-dns-proxy\.sh"\), GATEWAY_NAME, sandboxName\]/,
     );
   });
 
