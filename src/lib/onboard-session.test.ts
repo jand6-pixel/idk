@@ -173,6 +173,93 @@ describe("onboard session", () => {
     expect(written.pid).toBe(process.pid);
   });
 
+  it("regression #1281: stale-cleanup race does not unlink a fresh lock claimed by another process", () => {
+    // Reproduces the race: the lock file we read as 'stale' gets replaced
+    // with a fresh claim from a faster concurrent process between our
+    // read and our unlink. The slower process must NOT unlink the fresh
+    // lock, otherwise both processes end up thinking they hold the lock.
+    fs.mkdirSync(path.dirname(session.LOCK_FILE), { recursive: true });
+
+    // 1. Lay down a stale lock from a dead PID (PID 999999 on the test box).
+    const staleLock = JSON.stringify({
+      pid: 999999,
+      startedAt: "2026-03-25T00:00:00.000Z",
+      command: "nemoclaw onboard",
+    });
+    fs.writeFileSync(session.LOCK_FILE, staleLock, { mode: 0o600 });
+
+    // 2. Wrap fs.statSync so that the FIRST stat (which the cleanup
+    //    helper uses for inode comparison) sees the original stale
+    //    inode, but right after that read we swap the file out for a
+    //    "fresh claim from a faster concurrent process". The second
+    //    stat (inside unlinkIfInodeMatches) will then see a different
+    //    inode and the cleanup must skip the unlink.
+    let statCallCount = 0;
+    const originalStatSync = fs.statSync;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (fs as any).statSync = function (...args: unknown[]) {
+      statCallCount += 1;
+      // After the first stat (inside acquireOnboardLock), simulate the
+      // race: a concurrent fast process unlinks the stale lock and
+      // writes a fresh one with a different inode.
+      if (statCallCount === 1) {
+        try {
+          const result = (originalStatSync as unknown as (...a: unknown[]) => unknown).apply(
+            fs,
+            args,
+          );
+          // Now swap the file: unlink + recreate produces a new inode.
+          // Use a DISTINCT live PID (the parent process — typically the
+          // shell that launched the test runner) so the assertions
+          // below can verify the mutual-exclusion loser path: if
+          // acquireOnboardLock confused the fresh claim with its own
+          // pid, this test would silently pass even though the
+          // contender should lose. See CodeRabbit feedback on PR #1656.
+          fs.unlinkSync(session.LOCK_FILE);
+          fs.writeFileSync(
+            session.LOCK_FILE,
+            JSON.stringify({
+              pid: process.ppid,
+              startedAt: new Date().toISOString(),
+              command: "nemoclaw onboard (fresh claim from concurrent process)",
+            }),
+            { mode: 0o600 },
+          );
+          return result;
+        } catch (err) {
+          throw err;
+        }
+      }
+      return (originalStatSync as unknown as (...a: unknown[]) => unknown).apply(fs, args);
+    };
+
+    try {
+      // The acquire call will see EEXIST (stale lock present), stat it,
+      // then the swap happens, then the second stat (inside the cleanup
+      // helper) sees a different inode → must NOT unlink.
+      const result = session.acquireOnboardLock("nemoclaw onboard --resume");
+      // The fresh lock that the simulated concurrent process wrote
+      // should still be on disk after acquireOnboardLock returns.
+      expect(fs.existsSync(session.LOCK_FILE)).toBe(true);
+      const onDisk = JSON.parse(fs.readFileSync(session.LOCK_FILE, "utf8"));
+      // The lock content should be the fresh claim, NOT the stale one
+      // and NOT a new one written by acquireOnboardLock after a wrong
+      // unlink.
+      expect(onDisk.command).toContain("fresh claim from concurrent process");
+      // The fresh claim is held by a different live PID (process.ppid),
+      // so acquireOnboardLock MUST report acquisition failure and
+      // surface that pid as the holder. This is the mutual-exclusion
+      // loser path — without it, the regression would only verify the
+      // fresh file survived, not that the contender correctly stood
+      // down.
+      expect(result.acquired).toBe(false);
+      expect(result.holderPid).toBe(process.ppid);
+    } finally {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (fs as any).statSync = originalStatSync;
+    }
+  });
+
   it("treats unreadable or transient lock contents as a retry, not a stale lock", () => {
     fs.mkdirSync(path.dirname(session.LOCK_FILE), { recursive: true });
     fs.writeFileSync(session.LOCK_FILE, "{not-json", { mode: 0o600 });
