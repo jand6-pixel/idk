@@ -60,8 +60,6 @@ describe("getDebugCompletionMessages", () => {
   });
 
   it("omits the redundant --output hint when a tarball was already written", () => {
-    expect(getDebugCompletionMessages("/tmp/nemoclaw-debug.tar.gz")).toEqual([
-      "Done. Tarball is ready to attach to your issue.",
-    ]);
+    expect(getDebugCompletionMessages("/tmp/nemoclaw-debug.tar.gz")).toEqual([]);
   });
 });

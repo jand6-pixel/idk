@@ -446,6 +446,10 @@ function collectKernelMessages(collectDir: string): void {
 // Tarball
 // ---------------------------------------------------------------------------
 
+/**
+ * Archive the collected diagnostics into a tarball and print the sharing
+ * guidance that goes with the generated file.
+ */
 function createTarball(collectDir: string, output: string): void {
   spawnSync("tar", ["czf", output, "-C", dirname(collectDir), basename(collectDir)], {
     stdio: "inherit",
@@ -458,9 +462,14 @@ function createTarball(collectDir: string, output: string): void {
   info("Attach this file to your GitHub issue.");
 }
 
+/**
+ * Return the final user-facing completion lines for the debug command.
+ * When a tarball was already written, the tarball creation step has already
+ * printed the attachment guidance, so we do not repeat it here.
+ */
 export function getDebugCompletionMessages(output?: string): string[] {
   if (output) {
-    return ["Done. Tarball is ready to attach to your issue."];
+    return [];
   }
 
   return [
@@ -473,6 +482,10 @@ export function getDebugCompletionMessages(output?: string): string[] {
 // Main entry point
 // ---------------------------------------------------------------------------
 
+/**
+ * Collect local and sandbox diagnostics for a NemoClaw environment and
+ * optionally bundle the results into a tarball for issue reporting.
+ */
 export function runDebug(opts: DebugOptions = {}): void {
   const quick = opts.quick ?? false;
   const output = opts.output ?? "";
