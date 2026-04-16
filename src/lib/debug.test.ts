@@ -3,7 +3,7 @@
 
 import { describe, it, expect } from "vitest";
 // Import from compiled dist/ so coverage is attributed correctly.
-import { redact } from "../../dist/lib/debug";
+import { getDebugCompletionMessages, redact } from "../../dist/lib/debug";
 
 describe("redact", () => {
   it("redacts NVIDIA_API_KEY=value patterns", () => {
@@ -48,5 +48,18 @@ describe("redact", () => {
   it("leaves clean text unchanged", () => {
     const clean = "Hello world, no secrets here";
     expect(redact(clean)).toBe(clean);
+  });
+});
+
+describe("getDebugCompletionMessages", () => {
+  it("suggests --output when no tarball path is provided", () => {
+    expect(getDebugCompletionMessages()).toEqual([
+      "Done. If filing a bug, run with --output and attach the tarball to your issue:",
+      "  nemoclaw debug --output /tmp/nemoclaw-debug.tar.gz",
+    ]);
+  });
+
+  it("omits the redundant --output hint when a tarball was already written", () => {
+    expect(getDebugCompletionMessages("/tmp/nemoclaw-debug.tar.gz")).toEqual([]);
   });
 });
