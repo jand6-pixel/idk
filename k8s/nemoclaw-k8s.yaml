@@ -32,8 +32,11 @@ spec:
         requests:
           memory: "8Gi"
           cpu: "2"
-
-    # Workspace - runs official NemoClaw installer
+          ephemeral-storage: "20Gi"
+        limits:
+          memory: "16Gi"
+          cpu: "4"
+          ephemeral-storage: "40Gi"
     - name: workspace
       image: node:22
       securityContext:
@@ -124,6 +127,11 @@ spec:
         requests:
           memory: "4Gi"
           cpu: "2"
+          ephemeral-storage: "4Gi"
+        limits:
+          memory: "8Gi"
+          cpu: "4"
+          ephemeral-storage: "8Gi"
 
   initContainers:
     # Configure Docker daemon for cgroup v2
@@ -133,10 +141,18 @@ spec:
       volumeMounts:
         - name: docker-config
           mountPath: /etc/docker
+      resources:
+        requests:
+          memory: "32Mi"
+          cpu: "100m"
+        limits:
+          memory: "64Mi"
+          cpu: "200m"
 
   volumes:
     - name: docker-storage
-      emptyDir: {}
+      emptyDir:
+        sizeLimit: "40Gi"
     - name: docker-socket
       emptyDir: {}
     - name: docker-config
