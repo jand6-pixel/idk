@@ -106,6 +106,13 @@ The baseline policy is always applied regardless of the selected tier.
 | Balanced (default) | npm, pypi, huggingface, brew, brave | Full dev tooling and web search. No messaging platform access. |
 | Open | npm, pypi, huggingface, brew, brave, slack, discord, telegram, jira, outlook | Broad access across third-party services including messaging and productivity. |
 
+:::{note}
+The `weather` preset is not included in any default tier.
+Most agent workflows do not need it.
+To use the built-in weather skill, apply it explicitly after onboarding:
+`nemoclaw <sandbox> policy-add weather`.
+:::
+
 After selecting a tier, a combined preset and access-mode screen lets you include or exclude individual presets and toggle each between read (GET only) and read-write (GET + POST/PUT/PATCH) access.
 Tier-default presets are pre-selected; additional presets can be added from the full list.
 
